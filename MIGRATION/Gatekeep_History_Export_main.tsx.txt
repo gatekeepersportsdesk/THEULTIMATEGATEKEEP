@@ -1,0 +1,37 @@
+import {createRoot} from 'react-dom/client';
+import App from './App.tsx';
+import './index.css';
+
+createRoot(document.getElementById('root')!).render(<App />);
+
+// Temporary Gatekeep history export. Append below the last line of src/main.tsx.
+;(()=>{
+// Only carry history. Never copy keys, odds caches, preferences or account credentials.
+const historyKeys=/^gatekeep_(?:personal_bets_v1|parlay_paper_v1|(?:nhl|nba|mlb|nfl)_card_v1|nhl_ledger_v2|nba_ledger_v1|mlb_ledger_v59|nfl_(?:snapshots|bets|actuals)_v15|(?:picker_snap_v1|picker_dates_v1|user_snap_v2|user_snaps_idx_v2|user_snaps_date_v2|locked_paper_parlays_v1|nhl_frozen_potd_parlay_v1|potd_last_preview_v1|selector_first_v1)_[\w.:-]+)$/;
+function historyBackup(store:Storage){
+  const records:Record<string,string>={};
+  for(let i=0;i<store.length;i++){
+    const key=store.key(i);
+    if(!key || !historyKeys.test(key)) continue;
+    const raw=store.getItem(key);
+    if(raw!==null) records[key]=raw;
+  }
+  return {format:'gatekeep-history-1',created:new Date().toISOString(),records};
+}
+function downloadHistory(){
+  const backup=historyBackup(localStorage);
+  if(!Object.keys(backup.records).length) throw Error('No saved history here. Open the original app in its original browser.');
+  const a=document.createElement('a');
+  a.download='Gatekeep_private_'+backup.created.replace(/[:.]/g,'-')+'.json';
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(backup)],{type:'application/json'}));
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+}
+
+if(!document.getElementById('gk-transfer')){
+ const btn=document.createElement('button');
+ btn.id='gk-transfer';btn.textContent='Download private Gatekeep history';
+ btn.style.cssText='position:fixed;bottom:14px;right:14px;z-index:2147483647;background:#67e8f9;color:#071727;padding:12px;border-radius:10px;font:600 14px system-ui;cursor:pointer';
+ btn.onclick=()=>{try{downloadHistory()}catch(e){alert(String(e))}};
+ document.body.appendChild(btn);
+}
+})();
