@@ -1,0 +1,24 @@
+{
+  "source": "MoneyPuck.com",
+  "cutoff": "20261215",
+  "fit": "164d20970f515217d127d5363ced871242f2944da04c5558506a781e20f5c157",
+  "files": {
+    "nhl_2026_gbg_goalies.csv": "f48195d037ca35575b4f90b99f957a26dfe0864dc3ba1fc634cc27fda9c5c8d0",
+    "nhl_2026_gbg_sog_form.csv": "25da74e7e3007ba1a5322ffed283cf3d3a4598f0d04bd3c184383981fa344c4a",
+    "nhl_2026_goalies_10.csv": "0bf8044273a200c8a53833cf362b95e084ad61d85d869cbfac46b4befdad58ad",
+    "nhl_2026_goalies_20.csv": "8b7412bdc636a160565cbf621b08b80ee511e049bb690918ed7207fb09db671c",
+    "nhl_2026_goalies_season.csv": "6724f0609383fd18bdb14ca3d91a37ca2e0c1bb3fb43ac0c28ed2f3ebc241347",
+    "nhl_2026_lines_season.csv": "75eaca9c9b4feafe86a28ef11fbbf891bf8f40b0da5693513e12cae63bb83ef9",
+    "nhl_2026_skaters_10.csv": "184d7cd2906154761b3e2b4118ce5122780d4983fe37cf18962c8c596e6ad820",
+    "nhl_2026_skaters_20.csv": "9a5fe64ab7a4ec0100b7b84cfb1a142252291c50c705bd32d928ca98c84715e9",
+    "nhl_2026_skaters_season.csv": "1f3e672dbbf6762f05526a5512d123d2c5589c543617d10707f81cbd38a656d8",
+    "nhl_2026_teams_10.csv": "8647cd78b6d0591967b04bc5d995775d1ac68bb3b6f1871fa85f6c072467d6ff",
+    "nhl_2026_teams_20.csv": "9df0c043d9ed9c9119ab6c50e077ba3ef49af9b01ddfdfa1ff1150ef85736b22",
+    "nhl_2026_teams_season.csv": "96cd0060361599d5e58831a8496755052e6381cf8ebdb8321274ce099ee91ffc",
+    "nhl_es_usage.csv": "15349b2c2cd00c32c51e35d8fea7a96c9a8d617e54b77c602b1786ec95e34ba8",
+    "nhl_goalie_rates.csv": "b09900136dc5f71e582a2affd239fa42d8942685bc39d3b364bec8b37f6e8bf2",
+    "nhl_pp_usage.csv": "493387a4c746c7c4f6a8e4add39b6b0d938d4a82fc27542697541e16f85fab3d",
+    "nhl_shot_quality.csv": "7a70c4fbabef51d731d97068766ff0170bd0eb88e57fd399f12a0b013fcf30c8",
+    "nhl_team_defense.csv": "9eda749870883af3ebe11da8bc5dc40d781599ac79a900cd380466c9c377db47"
+  }
+}

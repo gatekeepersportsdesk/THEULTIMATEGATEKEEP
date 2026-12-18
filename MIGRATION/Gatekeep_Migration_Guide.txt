@@ -1,0 +1,48 @@
+GATEKEEP SPORTS DESK   /   17 DECEMBER 2026
+Moving your NHL desk and records
+
+Use Gatekeep_Migration_2026-12-17.zip for the new project. Keep the old project and your original backup. The ZIP contains the application and bundled data. Your personal records stay on your device.
+
+1   SAVE YOUR RECORDS FIRST
+
+Open the old app at the exact address and in the browser profile where you see your bets. On your Mac, check My Bets, locked tickets and saved lists. Keep the backup local and private. A performance CSV alone cannot restore your tickets or receipt history.
+
+If you have Settings > Private history transfer, select Download private backup. If the old app already has Download private Gatekeep history, use that button. Keep the Gatekeep_private_…json file as your master copy.
+
+Only if the old app has neither button, use MIGRATION/Gatekeep_History_Export_main.tsx.txt from this package. Save the old src/main.tsx first. Open the text file in TextEdit. If the old entry point is the original five lines, press Command+A and Command+C in TextEdit, then replace the contents of the OLD src/main.tsx with Command+A and Command+V. If the entry point differs, append only the section beginning with the temporary export comment. Save and reload the original preview at its original address. Click Download private Gatekeep history and restore the old entry point. A new preview URL cannot see the other URL's browser storage.
+
+Keep any previously downloaded archives too. Data that was never saved, already removed or held at a different address cannot be reconstructed. Export each device separately if their records differ. Do not clear the old browser or delete its project.
+
+2   OPEN THE NEW PROJECT
+
+Use the complete source ZIP for a new private project. If the editor needs a folder or repository, double-click the ZIP on your Mac and import the extracted source tree, keeping package.json, server.ts, public and src together. The folder containing package.json is the project root. Use a full-stack Node environment. Do not paste the ZIP or any private JSON into an AI prompt.
+
+If you need launch commands, use Node 24, npm install, npm run build, then npm start with NODE_ENV set to production. For development use npm run dev. The server accepts the host's PORT and otherwise uses 3000. Keep optional provider credentials in server settings. A static preview alone cannot provide the NHL API routes. Hosting and billing are separate from the source package.
+
+3   RESTORE ON YOUR PERMANENT APP ADDRESS
+
+In a fresh browser location, choose Preview backup on the welcome screen. Select Gatekeep_private_…json. Review the counts for bets, locks, saved lists, cards and first suggestions. If the expected records are missing, cancel and check the old address and browser profile. A flagged first-run file pauses restore. Keep it intact. For an already populated destination, use Settings > Private history transfer to download its own backup first. Conflicting destination records are preserved.
+
+Choose Merge without replacing existing records once. The app verifies writes and reloads. Check My Bets totals, cash and bonus amounts, a known receipt, a locked ticket from an earlier date and its legs. Open NHL > Picks + parlays > Performance. Check the date and market filters and try Ticket CSV. Compare the picker CSV separately. Save another private backup after checking. A repeated identical import should have no new entries. Keep the original file even after checking.
+
+The app stores records in this browser at this address. A different Google account, preview URL, published address or phone does not automatically share local data. Use the backup again at the address you actually intend to use. No automatic cloud sync is included.
+
+4   FIRST LIVE SESSION
+
+Choose the date and open BET99 prices. Use the dated template and enter actual prices, player and game IDs, team, opponent, market and line. Enter the real asOf time in ISO format with a zone. Prices expire after 60 minutes. Screenshot imports are research until verified. Under Confirm active players, check only players whose participation you have verified and select Apply lineup checks. These checks last up to six hours in this tab and reset on reload. Unknown and injured players are excluded. Missing inputs can legitimately leave an empty board.
+
+Picks + ticket shows the automatic selector. The standard is two legs. Three to five legs are tracked separately. A paper lock is not a placed wager. Enter the actual combined quote. Missing or nonpositive ticket EV, integer-line push uncertainty and same-game risk keep tickets in research. Cross-game estimates assume independence. Use Copy to save later lists separately from the first daily card. First shown starts prospectively for each date and size viewed. Old unrecorded suggestions stay unknown. The live policy is separate from frozen Trial v1.1.
+
+5   RELEASE DETAILS
+
+MoneyPuck game cutoff 15 December 2026. All 17 files are pinned in src/data/nhl_integrity.json. The source includes 546 games, 827 skaters, 81 goalies and 32 teams. Historical line combinations and goalie usage do not confirm tonight's starters. The December 1 fit and defaults remain unchanged at sogR 17, ptsR 60, ptsShrinkK 15 and rho 0.11. Browser overrides and odds are excluded from the private backup. Check Settings before comparing forecasts. No re-fit or profitability claim is part of this release.
+
+On each scheduled Wednesday refresh, keep the preceding release, verify the new game cutoff and source hashes, regenerate the matching release and client manifests, compare projections with the same settings and prices, then run the checks below. Do not replace the fit or reselect previous days. Never use a later data cutoff to generate retrospective pregame tickets.
+
+Checks from the project root
+  npm run lint
+  npm test
+  npm run test:migration
+  npm run build
+
+The migration checks use synthetic data. They do not access your sportsbook or your personal backup. Exports can include labeled historical samples. These are excluded from personal performance. Unresolved identity, missing box scores and reduced tickets require review. Never treat a receipt amount by itself as proof of a win.
