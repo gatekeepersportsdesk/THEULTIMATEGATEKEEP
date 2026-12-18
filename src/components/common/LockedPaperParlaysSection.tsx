@@ -137,8 +137,8 @@ export const LockedPaperParlaysSection: React.FC<LockedPaperParlaysSectionProps>
       </div>
 
       <div className="space-y-2.5">
-        {lockedList.filter(t=>date==='all'||t.date===date).map(t => (
-          <div key={t.id} className="bg-[#121927] border border-[#222d3e] rounded-xl p-3 space-y-2">
+        {lockedList.filter(t=>date==='all'||t.date===date).map((t, tIdx) => (
+          <div key={`${t.id || 'ticket'}_${tIdx}`} className="bg-[#121927] border border-[#222d3e] rounded-xl p-3 space-y-2">
             {/* Header */}
             <div className="flex items-center justify-between flex-wrap gap-2 text-[11px]">
               <div className="flex items-center gap-2 flex-wrap">

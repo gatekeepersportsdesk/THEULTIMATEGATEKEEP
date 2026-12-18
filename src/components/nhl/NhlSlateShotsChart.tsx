@@ -429,9 +429,9 @@ export const NhlSlateShotsChart: React.FC<Props> = ({ projections = [], skaters 
               radius={[4, 4, 0, 0]}
               animationDuration={800}
             >
-              {sortedData.map(entry => (
+              {sortedData.map((entry, idx) => (
                 <Cell
-                  key={entry.team}
+                  key={`${entry.team}_${entry.opp}_${idx}`}
                   fill={getBarColor(
                     metric === 'total' ? entry.totalShots : entry.avgShotsPerSkater,
                     metric === 'total' ? slateAvg : 2.2,

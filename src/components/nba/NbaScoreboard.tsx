@@ -253,16 +253,16 @@ export const NbaScoreboard: React.FC<Props> = ({
             <tbody className="divide-y divide-[#222d3e]/50">
               {rows.length === 0 ? (
                 <tr><td colSpan={10} className="py-8 text-center text-[#556277]">Nothing logged yet. Import odds on the desk to automatically populate priced plays.</td></tr>
-              ) : rows.slice(-80).reverse().map(r => (
-                <tr key={r.id} className="hover:bg-[#182232]/50">
-                  <td className="py-2 px-3 text-[#8b97ac]">{r.date}</td>
-                  <td className="py-2 px-3 font-bold text-white">{r.playerName}<span className="text-[#556277] font-normal"> {r.team}v{r.opp}</span></td>
-                  <td className="py-2 px-3 text-[#8b97ac]">{NBA_MARKET_UNIT[r.market]}</td>
-                  <td className="py-2 px-3 text-right text-white font-bold">{r.line}</td>
-                  <td className="py-2 px-3 text-right text-cyan-400">{r.modelMu.toFixed(2)}</td>
-                  <td className="py-2 px-3 text-right">{(r.probOver * 100).toFixed(1)}%</td>
+              ) : rows.slice(-80).reverse().map((r, idx) => (
+                <tr key={r.id ? `${r.id}_${idx}` : `nba-row-${idx}`} className="hover:bg-[#182232]/50">
+                  <td className="py-2 px-3 text-[#8b97ac]">{r.date || '—'}</td>
+                  <td className="py-2 px-3 font-bold text-white">{r.playerName || '—'}<span className="text-[#556277] font-normal"> {(r.team || '?')}v{(r.opp || '?')}</span></td>
+                  <td className="py-2 px-3 text-[#8b97ac]">{NBA_MARKET_UNIT[r.market] || (r.market || '').toUpperCase()}</td>
+                  <td className="py-2 px-3 text-right text-white font-bold">{r.line ?? '—'}</td>
+                  <td className="py-2 px-3 text-right text-cyan-400">{typeof r.modelMu === 'number' && !isNaN(r.modelMu) ? r.modelMu.toFixed(2) : '—'}</td>
+                  <td className="py-2 px-3 text-right">{typeof r.probOver === 'number' && !isNaN(r.probOver) ? (r.probOver * 100).toFixed(1) + '%' : '—'}</td>
                   <td className="py-2 px-3 text-right text-[#8b97ac]">{fmtAmerican(r.overOdds)} / {fmtAmerican(r.underOdds)}</td>
-                  <td className="py-2 px-3 text-center">{r.tag}</td>
+                  <td className="py-2 px-3 text-center">{r.tag || 'PASS'}</td>
                   <td className="py-2 px-3 text-right font-bold text-white">{r.actual ?? '—'}</td>
                   <td className="py-2 px-3 text-center">
                     <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${

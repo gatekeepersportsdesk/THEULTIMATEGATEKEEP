@@ -69,50 +69,50 @@ export const NhlScoreboard: React.FC<Props> = ({
   // Current active daily card players
   const currentCardPlayers = useMemo(() => {
     if (cardRows && cardRows.length > 0) {
-      const pending = cardRows.filter(r => r.result === null);
+      const pending = cardRows.filter(r => r && r.result === null);
       const pool = pending.length > 0 ? pending : cardRows;
-      return pool.map(r => ({
-        id: r.id,
-        playerId: r.playerId,
-        name: r.name,
-        team: r.team,
-        opp: r.opp,
-        market: r.market,
-        line: r.line,
-        lean: r.lean,
+      return pool.filter(Boolean).map((r, i) => ({
+        id: r.id || `card-${i}`,
+        playerId: r.playerId ?? 0,
+        name: r.name || '?',
+        team: r.team || '',
+        opp: r.opp || '',
+        market: r.market || 'sog',
+        line: r.line ?? 0,
+        lean: r.lean || 'OVER',
         result: r.result,
-        date: r.date
+        date: r.date || ''
       }));
     }
-    return rows.filter(r => !r.demo).map(r => ({
-      id: r.id,
-      playerId: r.playerId,
-      name: r.playerName,
-      team: r.team,
-      opp: r.opp,
-      market: r.market,
-      line: r.line,
-      lean: (r.side ? (r.side.toUpperCase() as 'OVER' | 'UNDER') : 'OVER'),
+    return rows.filter(r => r && !r.demo).map((r, i) => ({
+      id: r.id || `row-${i}`,
+      playerId: r.playerId ?? 0,
+      name: r.playerName || '?',
+      team: r.team || '',
+      opp: r.opp || '',
+      market: r.market || 'sog',
+      line: r.line ?? 0,
+      lean: (typeof r.side === 'string' && r.side ? (r.side.toUpperCase() as 'OVER' | 'UNDER') : 'OVER'),
       result: r.result === 'OVER' || r.result === 'UNDER' ? (r.predictionHit ? 'HIT' : 'MISS') : (r.result as any),
-      date: r.date
+      date: r.date || ''
     }));
   }, [cardRows, rows]);
 
   const historicalCardRows = useMemo(() => {
     return cardRows
-      .filter(r => r.result === 'HIT' || r.result === 'MISS' || r.result === 'PUSH')
-      .map(r => ({
-        id: r.id,
-        playerId: r.playerId,
-        name: r.name,
-        team: r.team,
-        opp: r.opp,
-        market: r.market,
-        line: r.line,
-        lean: r.lean,
+      .filter(r => r && (r.result === 'HIT' || r.result === 'MISS' || r.result === 'PUSH'))
+      .map((r, i) => ({
+        id: r.id || `hist-${i}`,
+        playerId: r.playerId ?? 0,
+        name: r.name || '?',
+        team: r.team || '',
+        opp: r.opp || '',
+        market: r.market || 'sog',
+        line: r.line ?? 0,
+        lean: r.lean || 'OVER',
         result: r.result,
-        actual: r.actual,
-        date: r.date
+        actual: r.actual ?? null,
+        date: r.date || ''
       }));
   }, [cardRows]);
 
@@ -125,7 +125,7 @@ export const NhlScoreboard: React.FC<Props> = ({
 
   // Self-grading prediction metrics
   const predictionStats = useMemo(() => {
-    const decidedRows = real.filter(r => r.result === 'OVER' || r.result === 'UNDER');
+    const decidedRows = real.filter(r => r && (r.result === 'OVER' || r.result === 'UNDER'));
     let won = 0;
     let lost = 0;
     let overWon = 0;
@@ -136,7 +136,7 @@ export const NhlScoreboard: React.FC<Props> = ({
     let gradedWithActual = 0;
 
     for (const r of decidedRows) {
-      const lean = r.modelLean ?? (r.side ? (r.side.toUpperCase() as 'OVER' | 'UNDER') : (r.modelMu >= r.line ? 'OVER' : 'UNDER'));
+      const lean = r.modelLean ?? (typeof r.side === 'string' && r.side ? (r.side.toUpperCase() as 'OVER' | 'UNDER') : ((r.modelMu ?? 0) >= (r.line ?? 0) ? 'OVER' : 'UNDER'));
       const isWon = r.predictionHit === true || (r.predictionHit === undefined && r.result === lean);
 
       if (isWon) {
@@ -150,7 +150,7 @@ export const NhlScoreboard: React.FC<Props> = ({
       if (lean === 'OVER') overTotal++;
       else underTotal++;
 
-      if (r.actual !== null) {
+      if (r.actual !== null && r.actual !== undefined && typeof r.modelMu === 'number' && !isNaN(r.modelMu)) {
         absErrorSum += Math.abs(r.actual - r.modelMu);
         gradedWithActual++;
       }
@@ -167,10 +167,10 @@ export const NhlScoreboard: React.FC<Props> = ({
 
   const calibFor = (m: NhlMarket | 'all') =>
     summarizeCalibration(
-      decided.filter(r => m === 'all' || r.market === m).map(r => ({
+      decided.filter(r => (m === 'all' || r.market === m) && typeof r.probOver === 'number' && !isNaN(r.probOver)).map(r => ({
         p: r.probOver,
         y: (r.result === 'OVER' ? 1 : 0) as 0 | 1,
-        pMarket: r.pMarketOver
+        pMarket: typeof r.pMarketOver === 'number' && !isNaN(r.pMarketOver) ? r.pMarketOver : null
       }))
     );
   const calib = calibFor('all');
@@ -180,8 +180,8 @@ export const NhlScoreboard: React.FC<Props> = ({
   // Interval coverage (does the stated 80% band contain ~80% of outcomes?)
   const cover = (m: NhlMarket) =>
     pitCoverage(
-      real.filter(r => r.market === m && r.actual !== null && (r.result === 'OVER' || r.result === 'UNDER' || r.result === 'PUSH'))
-        .map(r => discretePit(k => nbinomPmf(k, r.modelMu, r.r), r.actual as number, hashUnit(r.id)))
+      real.filter(r => r.market === m && r.actual !== null && r.actual !== undefined && typeof r.modelMu === 'number' && !isNaN(r.modelMu) && typeof r.r === 'number' && !isNaN(r.r) && (r.result === 'OVER' || r.result === 'UNDER' || r.result === 'PUSH'))
+        .map(r => discretePit(k => nbinomPmf(k, r.modelMu, r.r), r.actual as number, hashUnit(r.id || '')))
     );
   const covSog = cover('sog');
   const covPts = cover('pts');
@@ -192,7 +192,7 @@ export const NhlScoreboard: React.FC<Props> = ({
   const roi = plays.length ? units / plays.length : null;
 
   const meanMu = (m: NhlMarket) => {
-    const g = real.filter(r => r.market === m && r.actual !== null);
+    const g = real.filter(r => r.market === m && r.actual !== null && r.actual !== undefined && typeof r.modelMu === 'number' && !isNaN(r.modelMu));
     return g.length ? { mu: g.reduce((s, r) => s + r.modelMu, 0) / g.length, act: g.reduce((s, r) => s + (r.actual as number), 0) / g.length, n: g.length } : null;
   };
   const muSog = meanMu('sog');
@@ -201,8 +201,9 @@ export const NhlScoreboard: React.FC<Props> = ({
   // Filtered rows for display
   const displayRows = useMemo(() => {
     return real.filter(r => {
+      if (!r) return false;
       if (mktFilter !== 'all' && r.market !== mktFilter) return false;
-      const lean = r.modelLean ?? (r.side ? (r.side.toUpperCase() as 'OVER' | 'UNDER') : (r.modelMu >= r.line ? 'OVER' : 'UNDER'));
+      const lean = r.modelLean ?? (typeof r.side === 'string' && r.side ? (r.side.toUpperCase() as 'OVER' | 'UNDER') : ((r.modelMu ?? 0) >= (r.line ?? 0) ? 'OVER' : 'UNDER'));
       const isWon = r.predictionHit === true || (r.predictionHit === undefined && (r.result === 'OVER' || r.result === 'UNDER') && r.result === lean);
       const isLost = r.predictionHit === false || (r.predictionHit === undefined && (r.result === 'OVER' || r.result === 'UNDER') && r.result !== lean);
 
@@ -277,8 +278,8 @@ export const NhlScoreboard: React.FC<Props> = ({
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
           <div className="bg-[#0f1520] p-3 rounded-xl border border-[#222d3e]">
             <span className="text-[10px] font-mono text-[#8b97ac] uppercase">Model Prediction Win Rate</span>
-            <p className={`text-2xl font-bold font-mono mt-0.5 ${predictionStats.hitRate !== null && predictionStats.hitRate >= 52.4 ? 'text-emerald-400' : 'text-white'}`}>
-              {predictionStats.hitRate !== null ? `${predictionStats.hitRate.toFixed(1)}%` : '—'}
+            <p className={`text-2xl font-bold font-mono mt-0.5 ${predictionStats.hitRate !== null && typeof predictionStats.hitRate === 'number' && !isNaN(predictionStats.hitRate) && predictionStats.hitRate >= 52.4 ? 'text-emerald-400' : 'text-white'}`}>
+              {predictionStats.hitRate !== null && typeof predictionStats.hitRate === 'number' && !isNaN(predictionStats.hitRate) ? `${predictionStats.hitRate.toFixed(1)}%` : '—'}
             </p>
             <span className="text-[10px] text-[#556277] font-mono">
               {predictionStats.won} won · {predictionStats.lost} lost ({predictionStats.totalDecided} decided)
@@ -288,9 +289,9 @@ export const NhlScoreboard: React.FC<Props> = ({
           <div className="bg-[#0f1520] p-3 rounded-xl border border-[#222d3e]">
             <span className="text-[10px] font-mono text-[#8b97ac] uppercase">Over vs Under Accuracy</span>
             <p className="text-lg font-bold font-mono text-white mt-0.5">
-              <span className="text-emerald-400">O: {predictionStats.overRate !== null ? `${predictionStats.overRate.toFixed(0)}%` : '—'}</span>
+              <span className="text-emerald-400">O: {predictionStats.overRate !== null && typeof predictionStats.overRate === 'number' && !isNaN(predictionStats.overRate) ? `${predictionStats.overRate.toFixed(0)}%` : '—'}</span>
               <span className="text-[#556277] mx-1">/</span>
-              <span className="text-sky-400">U: {predictionStats.underRate !== null ? `${predictionStats.underRate.toFixed(0)}%` : '—'}</span>
+              <span className="text-sky-400">U: {predictionStats.underRate !== null && typeof predictionStats.underRate === 'number' && !isNaN(predictionStats.underRate) ? `${predictionStats.underRate.toFixed(0)}%` : '—'}</span>
             </p>
             <span className="text-[10px] text-[#556277] font-mono">
               Over {predictionStats.overWon}/{predictionStats.overTotal} · Under {predictionStats.underWon}/{predictionStats.underTotal}
@@ -300,7 +301,7 @@ export const NhlScoreboard: React.FC<Props> = ({
           <div className="bg-[#0f1520] p-3 rounded-xl border border-[#222d3e]">
             <span className="text-[10px] font-mono text-[#8b97ac] uppercase">Mean Abs Error (MAE)</span>
             <p className="text-2xl font-bold font-mono text-cyan-300 mt-0.5">
-              {predictionStats.mae !== null ? `±${predictionStats.mae.toFixed(2)}` : '—'}
+              {predictionStats.mae !== null && typeof predictionStats.mae === 'number' && !isNaN(predictionStats.mae) ? `±${predictionStats.mae.toFixed(2)}` : '—'}
             </p>
             <span className="text-[10px] text-[#556277] font-mono">Avg stat deviation vs model μ</span>
           </div>
@@ -421,35 +422,38 @@ export const NhlScoreboard: React.FC<Props> = ({
                   </td>
                 </tr>
               ) : (
-                displayRows.slice(-100).reverse().map(r => {
-                  const lean = r.modelLean ?? (r.side ? (r.side.toUpperCase() as 'OVER' | 'UNDER') : (r.modelMu >= r.line ? 'OVER' : 'UNDER'));
+                displayRows.slice(-100).reverse().map((r, idx) => {
+                  const lean = r.modelLean ?? (typeof r.side === 'string' && r.side ? (r.side.toUpperCase() as 'OVER' | 'UNDER') : ((r.modelMu ?? 0) >= (r.line ?? 0) ? 'OVER' : 'UNDER'));
                   const isWon = r.predictionHit === true || (r.predictionHit === undefined && (r.result === 'OVER' || r.result === 'UNDER') && r.result === lean);
                   const isLost = r.predictionHit === false || (r.predictionHit === undefined && (r.result === 'OVER' || r.result === 'UNDER') && r.result !== lean);
+                  const rowKey = r.id ? `${r.id}_${idx}` : `nhl-row-${r.date || 'd'}-${r.playerId || idx}-${idx}`;
 
                   return (
-                    <tr key={r.id} className="hover:bg-[#182232]/50 transition">
-                      <td className="py-2 px-3 text-[#8b97ac] whitespace-nowrap">{r.date}</td>
+                    <tr key={rowKey} className="hover:bg-[#182232]/50 transition">
+                      <td className="py-2 px-3 text-[#8b97ac] whitespace-nowrap">{r.date || '—'}</td>
                       <td className="py-2 px-3 whitespace-nowrap">
-                        <span className="font-bold text-white">{r.playerName}</span>
-                        <span className="text-[#556277] ml-1.5">{r.team} v {r.opp}</span>
+                        <span className="font-bold text-white">{r.playerName || '—'}</span>
+                        <span className="text-[#556277] ml-1.5">{r.team || '?'} v {r.opp || '?'}</span>
                       </td>
-                      <td className="py-2 px-3 font-semibold text-cyan-300">{r.market.toUpperCase()}</td>
-                      <td className="py-2 px-3 text-right text-white font-bold">{r.line}</td>
-                      <td className="py-2 px-3 text-right text-cyan-400 font-bold">{r.modelMu.toFixed(2)}</td>
+                      <td className="py-2 px-3 font-semibold text-cyan-300">{(r.market || '').toUpperCase()}</td>
+                      <td className="py-2 px-3 text-right text-white font-bold">{r.line ?? '—'}</td>
+                      <td className="py-2 px-3 text-right text-cyan-400 font-bold">
+                        {typeof r.modelMu === 'number' && !isNaN(r.modelMu) ? r.modelMu.toFixed(2) : '—'}
+                      </td>
                       <td className="py-2 px-3 text-center whitespace-nowrap">
                         <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                           lean === 'OVER' ? 'bg-emerald-950/70 text-emerald-300 border-emerald-700/60' : 'bg-sky-950/70 text-sky-300 border-sky-700/60'
                         }`}>
                           {lean}
                         </span>
-                        {r.tag !== 'PASS' && (
+                        {r.tag && r.tag !== 'PASS' && (
                           <span className="ml-1 text-[9px] text-amber-400 font-bold" title="Qualified Edge Bet">
                             [{r.tag}]
                           </span>
                         )}
                       </td>
                       <td className="py-2 px-3 text-right whitespace-nowrap">
-                        {r.actual !== null ? (
+                        {r.actual !== null && r.actual !== undefined ? (
                           <span className="font-bold text-white">
                             {r.actual}
                             {r.timeOnIce ? <span className="text-[#556277] text-[10px] font-normal ml-1">({r.timeOnIce})</span> : null}

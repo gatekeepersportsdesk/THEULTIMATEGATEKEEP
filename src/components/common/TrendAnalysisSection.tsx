@@ -150,9 +150,9 @@ export const TrendAnalysisSection: React.FC<Props> = ({
             </h3>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {summary.consistentPerformers.slice(0, 6).map(p => (
+            {summary.consistentPerformers.slice(0, 6).map((p, idx) => (
               <div
-                key={`${p.playerId}-${p.market}`}
+                key={`${p.playerId}-${p.market}-${p.currentLine}-${idx}`}
                 className="bg-[#121824] p-3 rounded-xl border border-[#222d3e] hover:border-emerald-600/50 transition"
               >
                 <div className="flex items-start justify-between gap-2">
@@ -297,10 +297,10 @@ export const TrendAnalysisSection: React.FC<Props> = ({
                 </td>
               </tr>
             ) : (
-              filteredTrends.map(t => {
+              filteredTrends.map((t, idx) => {
                 const isOver = t.currentLean === 'OVER';
                 return (
-                  <tr key={`${t.playerId}-${t.market}`} className="hover:bg-[#182232]/50 transition">
+                  <tr key={`${t.playerId}-${t.market}-${t.currentLine}-${idx}`} className="hover:bg-[#182232]/50 transition">
                     <td className="py-2 px-3 whitespace-nowrap">
                       <span className="font-bold text-white">{t.playerName}</span>
                     </td>
