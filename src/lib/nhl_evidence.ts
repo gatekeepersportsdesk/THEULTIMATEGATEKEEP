@@ -9,6 +9,20 @@ export function boundQuote(q:any,p:any,day:string,now=Date.now()){
   return !!p && !!q&&q.book?.toLowerCase()==='bet99' && !!p.gameId&&String(q.gameId)===String(p.gameId) &&
     String(q.playerId)===String(p.playerId) && q.team===p.team&&q.opp===p.opp&&q.date===day&&freshQuote(q.asOf,now);
 }
+// A two-sided line shares the earlier evidence deadline.
+export function manualLineTime(previous:string|undefined,opposite:number|null|undefined,verifiedAt:number,now=Date.now()){
+  if(!Number.isFinite(verifiedAt)||verifiedAt<=0||verifiedAt>now||now-verifiedAt>=MAX_QUOTE_MS)return undefined;
+  if(opposite!=null&&!freshQuote(previous,now))return undefined;
+  return new Date(opposite==null?verifiedAt:Math.min(verifiedAt,Date.parse(previous!))).toISOString();
+}
+export function lineupUsable(checked:number,start:string,now=Date.now()){
+ return Number.isFinite(checked)&&checked>0&&checked<=now&&now<Math.min(checked+21600000,Date.parse(start));
+}
+export function manualPriceInput(raw:string){
+ const s=raw.trim().replace(/[−–—]/g,'-');
+ if(!s)return null;
+ return /^[+-]?\d+$/.test(s)&&Number.isSafeInteger(Number(s))&&Math.abs(Number(s))>=100?Number(s):undefined;
+}
 export const dataVersion='MoneyPuck_'+release.cutoff;
 export const modelVersion='nhl_fit_20261201_'+release.fit.slice(0,12);
 export const cutoff=release.cutoff.replace(/^(....)(..)(..)$/, '$1-$2-$3');

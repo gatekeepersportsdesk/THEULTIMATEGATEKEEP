@@ -1,5 +1,9 @@
+import { parsePickerCsv, PICKER_CSV_IMPORT_KEY } from './selector_history';
+
+export const PICKER_CSV_KEY = PICKER_CSV_IMPORT_KEY;
+
 // Only carry history. Never copy keys, odds caches, preferences or account credentials.
-const historyKeys=/^gatekeep_(?:personal_bets_v1|parlay_paper_v1|(?:nhl|nba|mlb|nfl)_card_v1|nhl_ledger_v2|nba_ledger_v1|mlb_ledger_v59|nfl_(?:snapshots|bets|actuals)_v15|(?:picker_snap_v1|picker_dates_v1|user_snap_v2|user_snaps_idx_v2|user_snaps_date_v2|locked_paper_parlays_v1|nhl_frozen_potd_parlay_v1|potd_last_preview_v1|selector_first_v1|ticket_grade_v1)_[\w.:-]+)$/;
+const historyKeys=/^gatekeep_(?:personal_bets_v1|parlay_paper_v1|picker_csv_import_v1|(?:nhl|nba|mlb|nfl)_card_v1|nhl_ledger_v2|nba_ledger_v1|mlb_ledger_v59|nfl_(?:snapshots|bets|actuals)_v15|(?:picker_snap_v1|picker_dates_v1|user_snap_v2|user_snaps_idx_v2|user_snaps_date_v2|locked_paper_parlays_v1|nhl_frozen_potd_parlay_v1|potd_last_preview_v1|selector_first_v1|selector_benchmark_v1|ticket_grade_v1)_[\w.:-]+)$/;
 export function historyBackup(store:Storage){
   const records:Record<string,string>={};
   for(let i=0;i<store.length;i++){
@@ -18,6 +22,27 @@ export function downloadHistory(){
   a.href=URL.createObjectURL(new Blob([JSON.stringify(backup)],{type:'application/json'}));
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
 }
+export function downloadImportedCsv(store: Storage = localStorage){
+  const csv = store.getItem(PICKER_CSV_IMPORT_KEY);
+  if (!csv || !csv.trim()) throw Error('No imported CSV found in storage.');
+  const a = document.createElement('a');
+  const dateStr = new Date().toISOString().slice(0, 10);
+  a.download = `Gatekeep_picker_import_${dateStr}.csv`;
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 30000);
+}
+export function validatePickerCsvText(raw: string): boolean {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
+  const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0 && !l.startsWith('#'));
+  if (lines.length < 2) return false;
+  const header = lines[0].toLowerCase();
+  const hasPlayer = header.includes('player') || header.includes('name');
+  const hasSportOrDate = header.includes('sport') || header.includes('date');
+  if (!hasPlayer || !hasSportOrDate) return false;
+  const rows = parsePickerCsv(raw);
+  return rows.length > 0 && rows.some(r => !!r.player?.trim());
+}
 // END EXPORT
 type Change={key:string; before:string|null; after:string};
 type Row=Record<string,any>;
@@ -25,7 +50,14 @@ const obj=(v:any):v is Row=>!!v && typeof v==='object' && !Array.isArray(v);
 const dateOK=(x:any)=>typeof x==='string' && /^\d{4}-\d\d-\d\d$/.test(x)&&Number.isFinite(Date.parse(x))&&new Date(x).toISOString().slice(0,10)===x;
 const same=(a:any,b:any)=>JSON.stringify(a)===JSON.stringify(b);
 function validate(k:string,v:any){
+  if(k===PICKER_CSV_IMPORT_KEY)return typeof v==='string'&&validatePickerCsvText(v);
   const leg=(p:any)=>obj(p)&&typeof p.player==='string'&&typeof p.market==='string'&&typeof p.side==='string'&&Number.isFinite(p.line);
+  if(k.startsWith('gatekeep_selector_benchmark_v1_')){
+    return obj(v)&&v.version===1&&dateOK(v.date)&&['primary','later'].includes(v.session)&&k==='gatekeep_selector_benchmark_v1_nhl_'+v.date+'_'+v.session&&
+      typeof v.id==='string'&&v.id.startsWith('bench_'+v.date+'_')&&Number.isFinite(Date.parse(v.utc))&&Array.isArray(v.input)&&Array.isArray(v.sizes)&&v.sizes.length===4&&
+      v.sizes.every((s:any,i:number)=>obj(s)&&s.n===i+2&&(s.ticket?obj(s.ticket)&&s.ticket.date===v.date&&s.ticket.id===v.id+'_'+s.n&&s.ticket.role==='research'&&
+        s.ticket.isExplicitlyLocked===false&&Array.isArray(s.ticket.legs)&&s.ticket.legs.length===s.n&&s.ticket.legs.every(leg):typeof s.reason==='string'));
+  }
   if(k.startsWith('gatekeep_ticket_grade_v1_')){
     try{
       const [day,id,legs]=JSON.parse(v.token);
@@ -55,11 +87,30 @@ export function planHistory(store:Storage,raw:string){
   const backup=JSON.parse(raw);
   if(backup?.format!=='gatekeep-history-1'||!obj(backup.records)||!Object.keys(backup.records).length) throw Error('Choose a Gatekeep history backup.');
   const changes:Change[]=[],issues:string[]=[];
-  let bets=0,locks=0,copies=0,days=0,first=0;
+  let bets=0,locks=0,copies=0,days=0,first=0,csvRows=0;
   for(const [key,val] of Object.entries(backup.records)){
     if(!historyKeys.test(key)||typeof val!=='string')throw Error('Unrecognized backup field. Nothing imported.');
-    let incoming:any,prior:any;
     const before=store.getItem(key);
+
+    if(key===PICKER_CSV_IMPORT_KEY){
+      if(!validatePickerCsvText(val)){
+        issues.push(key+' · unsupported format');
+        continue;
+      }
+      const rows=parsePickerCsv(val);
+      csvRows=rows.length;
+      if(before===val){
+        continue;
+      }
+      if(before!==null&&before.trim()!==''){
+        issues.push(key+' · kept existing');
+        continue;
+      }
+      changes.push({key,before,after:val});
+      continue;
+    }
+
+    let incoming:any,prior:any;
     try{incoming=JSON.parse(val);prior=before===null?null:JSON.parse(before)}catch{issues.push(key+' · unreadable');continue}
     if(!validate(key,incoming)){issues.push(key+' · unsupported format');continue}
     if(Array.isArray(incoming)){
@@ -100,7 +151,7 @@ export function planHistory(store:Storage,raw:string){
     }
     changes.push({key,before,after});
   }
-  return {changes,issues,bets,locks,copies,days,first};
+  return {changes,issues,bets,locks,copies,days,first,csvRows};
 }
 export function applyHistory(store:Storage,plan:ReturnType<typeof planHistory>){
   const written:Change[]=[];

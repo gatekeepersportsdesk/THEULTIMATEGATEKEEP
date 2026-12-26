@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {planHistory,applyHistory,historyBackup} from './records';
-import {captureFirst,readTickets,groupTickets,analyzeTickets,ticketCsv,FIRST} from './selector_history';
+import {captureFirst,readTickets,groupTickets,analyzeTickets,ticketCsv,FIRST,parsePickerCsv,readPickerCsvImport,savePickerCsvImport,clearPickerCsvImport,PICKER_CSV_IMPORT_KEY} from './selector_history';
 function memory(){
  const map=new Map<string,string>();
  return {get length(){return map.size},key:(i:number)=>[...map.keys()][i]??null,getItem:(k:string)=>map.get(k)??null,
@@ -79,4 +79,40 @@ test('NFL history maps migrate without overwriting locally recorded events',()=>
  const plan=planHistory(fresh,JSON.stringify(historyBackup(old)));
  applyHistory(fresh,plan);
  assert.deepEqual(JSON.parse(fresh.getItem(k)!),{a:{price:112},b:{price:120}});
+});
+
+test('parsePickerCsv and readPickerCsvImport read localStorage gatekeep_picker_csv_import_v1 with all 17 columns', () => {
+  const store = memory();
+  const sampleCsv = `Date,Sport,Matchup,Player,Team,Opponent,Market,Side,Line,Odds,Model_Win_Prob,Model_Mu,Edge_pp,Buckets,Result,Actual_Stat,Is_POTD
+2026-12-16,NHL,EDM vs VAN,Connor McDavid,EDM,VAN,sog,OVER,3.5,-110,65.2%,3.8,6.4,EDGE,HIT,4,TRUE
+2026-12-16,NHL,TOR vs NYR,Auston Matthews,TOR,NYR,pts,OVER,1.5,120,58.0%,1.6,2.1,SAFE,MISS,1,FALSE`;
+
+  savePickerCsvImport(sampleCsv, store);
+  assert.equal(store.getItem(PICKER_CSV_IMPORT_KEY), sampleCsv);
+
+  const rows = readPickerCsvImport(store);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].player, 'Connor McDavid');
+  assert.equal(rows[0].sport, 'nhl');
+  assert.equal(rows[0].isPotd, true);
+  assert.equal(rows[0].result, 'HIT');
+  assert.equal(rows[0].actualStat, 4);
+  assert.equal(rows[0].buckets, 'EDGE');
+  assert.equal(rows[1].player, 'Auston Matthews');
+  assert.equal(rows[1].isPotd, false);
+  assert.equal(rows[1].result, 'MISS');
+
+  clearPickerCsvImport(store);
+  assert.equal(readPickerCsvImport(store).length, 0);
+});
+test('raw picker CSV survives verified backup, restore and conflicting import',()=>{
+ const s=memory(),dst=memory(),csv='Date,Sport,Matchup,Player,Team,Opponent,Market,Side,Line,Odds,Model_Win_Prob,Model_Mu,Edge_pp,Buckets,Result,Actual_Stat,Is_POTD\n2026-12-05,NHL,TOR vs SEA,Example,TOR,SEA,Points,UNDER,0.5,-110,70%,1,20,EDGE,WON,0,';
+ s.setItem(PICKER_CSV_IMPORT_KEY,csv);
+ const backup=JSON.stringify(historyBackup(s));
+ const plan=planHistory(dst,backup);
+ assert.equal(plan.csvRows,1);applyHistory(dst,plan);
+ assert.equal(dst.getItem(PICKER_CSV_IMPORT_KEY),csv);
+ assert.equal(planHistory(dst,backup).changes.length,0);
+ for(const raw of [backup.replace('Example','Different'),JSON.stringify({format:'gatekeep-history-1',records:{[PICKER_CSV_IMPORT_KEY]:'bad'}})]){
+ const conflict=planHistory(dst,raw);assert.equal(conflict.changes.length,0);assert.equal(conflict.issues.length,1)}
 });

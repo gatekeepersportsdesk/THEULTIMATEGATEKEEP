@@ -69,6 +69,19 @@ export function parsePostedText(text: string, sport: OddsSport): ParsedPosted {
     if (!player) { errors.push(`${where}: no player`); return; }
     if (!market) { errors.push(`${where} (${player}): market "${pick(o, ['market', 'prop', 'stat']) ?? ''}" is not a ${sport.toUpperCase()} market this desk prices`); return; }
     if (!Number.isFinite(line) || line < 0) { errors.push(`${where} (${player}): line is not a number`); return; }
+    if(sport==='nhl'){
+      const rawLine=pick(o,['line','point','handicap','total']);
+      if(!['number','string'].includes(typeof rawLine)||!/^\d+(?:\.\d+)?$/.test(String(rawLine).trim())){
+        errors.push(where+' ('+player+') · use a numeric line such as 2.5');return;
+      }
+      const prices=[pick(o,['over','overodds','o']),pick(o,['under','underodds','u'])];
+      if(prices.some(v=>v!=null&&(!['string','number'].includes(typeof v)||!parseOdds(v)||
+        !/^[+−–—-]?\d+(?:\.\d+)?$/.test(String(v).trim())||
+        (/^[+−–—-]/.test(String(v).trim())&&Math.abs(Number(String(v).trim().replace(/[−–—]/g,'-')))<100)||
+        (Math.abs(Number(String(v).trim().replace(/[−–—]/g,'-')))>=100&&!Number.isInteger(Number(String(v).trim().replace(/[−–—]/g,'-'))))))){
+        errors.push(where+' ('+player+') · invalid price. Use American or decimal odds, or null for a missing side.');return;
+      }
+    }
     const over = parseOdds(pick(o, ['over', 'overodds', 'o']) as any)?.us ?? null;
     const under = parseOdds(pick(o, ['under', 'underodds', 'u']) as any)?.us ?? null;
     if (over === null && under === null) { errors.push(`${where} (${player}): no readable price on either side`); return; }
@@ -117,9 +130,19 @@ export function planApply(posted: PostedLine[], opts: PlanOpts): Plan {
     if(p.sport==='nhl'||opts.slateDate){
       const matched=candidates.filter(x=>String(x.id)===String(p.playerId)&&String(x.gameId)===String(p.gameId)
         && normalizeName(x.name)===normalizeName(p.player)&&x.team===p.team&&x.opp===p.opp);
-      if(!p.gameId||!p.playerId||!p.team||!p.opp||!opts.slateDate||p.date!==opts.slateDate||
-        !freshQuote(p.asOf)||matched.length!==1||!(Date.parse(matched[0].startTimeUtc??'')>Date.now())||p.book!=='bet99'){
-        unmatched.add(p.player+' · verify event, IDs, date, BET99 and quote time');continue;
+      const missing=['date','gameId','playerId','team','opp','asOf'].filter(k=>!p[k as keyof PostedLine]);
+      const stamp=Date.parse(p.asOf||'');
+      const reason=missing.length?'Missing '+missing.join(', '):
+        !opts.slateDate||p.date!==opts.slateDate?'Wrong slate date':
+        p.book!=='bet99'?'BET99 only':
+        !Number.isFinite(stamp)||!/(Z|[+-]\d\d:\d\d)$/i.test(p.asOf!)?'Use ISO asOf with timezone':
+        stamp>Date.now()?'Future quote time':!freshQuote(p.asOf)?'Expired quote (60 minutes)':
+        !candidates.some(x=>String(x.gameId)===String(p.gameId))?'Game closed or missing on this pregame slate':
+        !candidates.some(x=>String(x.id)===String(p.playerId)&&String(x.gameId)===String(p.gameId))?'Player ID absent from this game':
+        matched.length!==1?'Check name, team, opponent or duplicate IDs':
+        !(Date.parse(matched[0].startTimeUtc??'')>Date.now())?'Game started or missing start time':'';
+      if(reason){
+        unmatched.add(p.player+' · '+p.market+' '+p.line+' · '+reason);continue;
       }
       c=matched[0];
     }

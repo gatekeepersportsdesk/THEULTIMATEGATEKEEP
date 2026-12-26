@@ -1,6 +1,7 @@
 import {freshQuote,provenance} from '../../lib/nhl_evidence';
 import {SelectorResults} from './SelectorResults';
-import {loadPotdParlayPrefs,savePotdParlayPrefs} from '../../lib/potd_parlay';
+import {benchmark,saveBenchmark,BENCH} from '../../lib/selector_history';
+import {buildOfficialParlayOfTheDay,loadPotdParlayPrefs,savePotdParlayPrefs} from '../../lib/potd_parlay';
 import { nhlBucket } from '../../lib/picker_grading';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
@@ -153,7 +154,10 @@ export const TodaysPlaysSection: React.FC<Props> = ({
   const [activeGroup, setActiveGroup] = useState<'all' | 'edge' | 'safe' | 'avoid'>('all');
   const [board,setBoard]=useState<'mixed'|'edge'|'focused'|'safe'>(()=>sport==='nhl'?loadPotdParlayPrefs().poolChoice:'mixed');
   const [ticketIds,markLegs]=useState<string[]>([]);
-  const [results,showResults]=useState(false);
+  const [report,setReport]=useState('Waiting for verified pregame prices and active players.');
+  const [resultTab,setResultTab]=useState<'board'|'singles'|'tickets'>('board');
+  const results=resultTab!=='board';
+  const ticketsOpen=sport==='nhl'&&resultTab==='tickets';
 
   const [edgeView, setEdgeView] = useState<'full' | 'focused'>('full');
   const [clipboardFailedSnap, setClipboardFailedSnap] = useState<SavedPickerSnapshot | null>(null);
@@ -233,6 +237,30 @@ export const TodaysPlaysSection: React.FC<Props> = ({
     setClearNotice(true);
     setTimeout(() => setClearNotice(false), 3500);
   };
+
+  const compareSizes=async(session:'primary'|'later')=>{
+    if(sport!=='nhl'||todayStr!==getTodayIsoDate())return;
+    try{
+      const key=BENCH+todayStr+'_'+session;
+      if(localStorage.getItem(key)!==null){setReport(session+' comparison already saved.');return}
+      const verified=plays.filter(p=>p.slateDate===todayStr&&p.playerId&&p.gameId&&p.team&&p.opp&&
+        (p.inputsSource??p.inputs)==='REAL'&&(p.availability??p.avail)==='ACTIVE'&&
+        (p.sportsbook??p.book)?.toLowerCase()==='bet99'&&freshQuote(p.quoteTime)&&Date.parse(p.startTimeUtc||'')>Date.now()&&
+        Number.isSafeInteger(p.odds)&&Math.abs(p.odds!)>=100);
+      if(!verified.length){setReport('Waiting for active players with verified pregame prices.');return}
+      if(!navigator.locks){setReport('Comparison paused. Browser locking unavailable.');return}
+      const edge=verified.filter(p=>nhlBucket(p,safeThreshold).isEdge).sort((a,b)=>Math.abs(b.edge-a.edge)>.5?b.edge-a.edge:probOf(b)-probOf(a));
+      const safe=verified.filter(p=>nhlBucket(p,safeThreshold).isSafe).sort((a,b)=>Math.abs(probOf(b)-probOf(a))>.005?probOf(b)-probOf(a):b.edge-a.edge);
+      if(session==='primary'&&!edge.length&&!safe.length){setReport('No eligible board yet. Waiting for the first qualifying batch.');return}
+      const data=benchmark(todayStr,edge as any,safe as any,buildOfficialParlayOfTheDay,safeThreshold,session);
+      await navigator.locks.request(key,{ifAvailable:true},lock=>{
+        if(!lock||!saveBenchmark(localStorage,data)){setReport('Comparison already saved or in progress.');return}
+        setReport(session+' saved · '+data.sizes.map(s=>s.n+' legs '+(s.ticket?'✓':'pass')).join(' · '));
+        window.dispatchEvent(new Event('gatekeep_benchmark'));
+      });
+    }catch(e){setReport('Comparison not saved. '+String(e))}
+  };
+  React.useEffect(()=>{if(sport==='nhl'&&!historical)void compareSizes('primary')},[sport,todayStr,plays,safeThreshold,historical]);
 
   // Auto-freeze official snapshot on first view or when plays are available
   useEffect(() => {
@@ -326,8 +354,8 @@ export const TodaysPlaysSection: React.FC<Props> = ({
   }, [sourcePlaysForMarkets]);
 
   useEffect(()=>{
-    if(sport==='nhl'&&marketFilter!=='all'&&!availableMarkets.some(m=>m.key===marketFilter))setMarketFilter('all');
-  },[availableMarkets,marketFilter,sport]);
+    if(!ticketsOpen&&sport==='nhl'&&marketFilter!=='all'&&!availableMarkets.some(m=>m.key===marketFilter))setMarketFilter('all');
+  },[availableMarkets,marketFilter,sport,ticketsOpen]);
   const marketFilteredPlays = useMemo(() => {
     if (marketFilter === 'all') return plays;
     return plays.filter(p => normalizeMarketKey(p.market) === marketFilter);
@@ -747,13 +775,20 @@ export const TodaysPlaysSection: React.FC<Props> = ({
     <div className="bg-[#121824] rounded-2xl border border-[#222d3e] p-4 space-y-3 font-mono">
       {sport==='nhl'&&<>
         <div className="flex items-center gap-2 flex-wrap text-sm">
-          <button className={results?'text-slate-400':'text-cyan-300 font-bold'} onClick={()=>showResults(false)}>{historical?'Saved slate':'Picks + ticket'}</button>
+          <button className={results?'text-slate-400':'text-cyan-300 font-bold'} onClick={()=>setResultTab('board')}>{historical?'Saved slate':'Picks + ticket'}</button>
           <span className="text-slate-500">/</span>
-          <button className={results?'text-cyan-300 font-bold':'text-slate-400'} onClick={()=>showResults(true)}>Performance</button>
+          <button className={resultTab==='singles'?'text-cyan-300 font-bold':'text-slate-400'} onClick={()=>setResultTab('singles')}>Picker results</button>
+          <button className={ticketsOpen?'text-cyan-300 font-bold':'text-slate-400'} onClick={()=>setResultTab('tickets')}>Parlay results</button>
           <span className="ml-auto text-xs text-slate-400">{todayStr}</span>
         </div>
-              {/* Multi-Market Filter Pills (when slate has > 1 market) */}
-      {availableMarkets.length > 1 && (
+      {todayStr===getTodayIsoDate()&&<div className="text-xs text-slate-300">
+        Research · {report} <button className="text-cyan-300 underline" onClick={()=>{
+          try{if(!localStorage.getItem(BENCH+todayStr+'_primary')){setReport('Wait for a primary comparison first.');return}}
+          catch{setReport('Storage unavailable.');return}
+          if(window.confirm('Save the current board as today’s single later research session?'))void compareSizes('later');
+        }}>Save later comparison</button>
+      </div>}
+      {!ticketsOpen && availableMarkets.length > 1 && (
         <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
           <span className="text-[10px] text-[#8b97ac] uppercase font-bold mr-1">Market:</span>
           <button
@@ -984,7 +1019,7 @@ export const TodaysPlaysSection: React.FC<Props> = ({
       )}
 
 </>}
-      {sport==='nhl'&&<details className="text-xs text-slate-300"><summary className="cursor-pointer">Eligibility and diagnostics</summary>
+      {sport==='nhl'&&<details open className="text-xs text-slate-300"><summary className="cursor-pointer">Eligibility and diagnostics</summary>
         <SlateDiagnosticFunnel plays={marketFilteredPlays} focusedEdgePlays={focusedEdgePlays} sport={sport} cardRows={cardRows} date={todayStr}/>
       </details>}
       {sport!=='nhl'&&<>
@@ -1336,7 +1371,18 @@ export const TodaysPlaysSection: React.FC<Props> = ({
         {groups.avoidPlays.map(p=><p className="py-1" key={p.id}>{p.player} · {p.market} {p.side} {p.line} · {p.sportsbook?.toLowerCase()!=='bet99'?'BET99 price unverified':p._gateReason||p.engineReason}</p>)}
       </details>}
       </div>
-      <div className={sport==='nhl'&&!results?'hidden':''}>
+      {ticketsOpen&&<>
+        <div className="flex gap-3 text-xs text-slate-300 items-center">
+          <label>Period <select className="bg-slate-900 p-2" value={scope} onChange={e=>setScope(e.target.value as typeof scope)}>
+            <option value="today">Selected date</option><option value="7d">7 days ending {todayStr}</option><option value="all">All dates</option>
+          </select></label>
+          <label>Market <select className="bg-slate-900 p-2" value={marketFilter} onChange={e=>setMarketFilter(e.target.value)}>
+            <option value="all">All</option><option value="shots">Shots only</option><option value="points">Points only</option>
+          </select></label>
+        </div>
+        <SelectorResults date={todayStr} scope={scope} market={marketFilter}/>
+      </>}
+      <div className={sport==='nhl'&&resultTab!=='singles'?'hidden':''}>
       {/* Picker Performance Section */}
       <div className="bg-[#0b0f14] p-3 rounded-xl border border-[#222d3e] space-y-2 mt-2">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#222d3e] pb-2">
@@ -1350,7 +1396,7 @@ export const TodaysPlaysSection: React.FC<Props> = ({
           >
             <Trophy className="w-3.5 h-3.5 text-amber-400 group-hover:scale-110 transition" />
             <span className="text-xs font-bold text-white uppercase tracking-wide group-hover:text-amber-300 transition flex items-center gap-1">
-              {sport==='nhl'?'NHL results · singles and tickets':'Picker Performance (Self-Graded from Official Box Scores)'}
+              {sport==='nhl'?'NHL picker results':'Picker Performance (Self-Graded from Official Box Scores)'}
             </span>
           </div>
 
@@ -1443,10 +1489,9 @@ export const TodaysPlaysSection: React.FC<Props> = ({
             <button onClick={() => setSummaryFallback(null)} className="text-xs text-cyan-300">Close</button>
           </div>
         )}
-        {sport==='nhl'&&results&&<>
-          <SelectorResults date={todayStr} scope={scope} market={marketFilter}/>
+        {sport==='nhl'&&resultTab==='singles'&&<>
           <h3 className="text-sm font-bold text-white">Individual picks · original daily cards</h3>
-          <p className="text-xs text-slate-400">Daily records track the first saved board. Saved lists are shown separately above and included in Full Dataset. Historical samples are excluded from performance. Legacy sample rows are marked separately in Full Dataset.</p>
+          <p className="text-xs text-slate-400">Daily records track the first saved board. Saved lists are shown under Parlay results and included in Full Dataset. Historical samples are excluded from performance. Legacy sample rows are marked separately in Full Dataset.</p>
         </>}
         {/* 3 Interactive Metric Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">

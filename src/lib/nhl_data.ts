@@ -72,7 +72,7 @@ function toiSeconds(v: unknown): number {
  * Which skaters to load game logs for: highest ice time first (current season,
  * falling back to last season for players with no games yet).
  */
-export function selectTopSkaters(rawTeam: { roster?: any; stats?: any; prior?: any }, n = 16): number[] {
+export function selectTopSkaters(rawTeam: { roster?: any; stats?: any; prior?: any }, n = Infinity): number[] {
   const byId = (arr: any[] | undefined) => {
     const m: Record<number, any> = {};
     for (const s of arr || []) if (s?.playerId !== undefined) m[s.playerId] = s;
@@ -102,7 +102,7 @@ export interface NhlTeamPayload {
 }
 
 /** Build skater snapshots for one team from the raw relayed payload. */
-export function parseNhlTeamPayload(raw: NhlTeamPayload, limit = 16, before?:string): NhlPlayerSnapshot[] {
+export function parseNhlTeamPayload(raw: NhlTeamPayload, limit = Infinity, before?:string): NhlPlayerSnapshot[] {
   if (!raw?.roster) return [];
   const cur: Record<number, any> = {};
   for (const s of raw.stats?.skaters || []) cur[s.playerId] = s;
@@ -434,7 +434,7 @@ export async function fetchNhlTeam(team: string, date: string): Promise<NhlPlaye
   try {
     const res = await fetch(`/api/nhl/team/${normalizeNhlTeam(team)}?date=${date}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return parseNhlTeamPayload(await res.json(),16,date);
+    return parseNhlTeamPayload(await res.json(),Infinity,date);
   } catch (e) {
     console.warn('NHL team fetch failed for', team, e);
     return [];
@@ -485,4 +485,77 @@ export async function fetchNhlBoxes(gameIds: number[], refresh = false): Promise
     console.warn('NHL box fetch failed', e);
     return null;
   }
+}
+
+// Only a game-specific dressed roster can confirm skaters. The season roster,
+// projected lines and the preliminary play-by-play list can all include scratches.
+export interface GameSheet {
+  date:string;gameId:number;start:string;away:string;home:string;checked:number;
+  status:'waiting'|'confirmed'|'closed';active:Record<string,string>;scratches:number[];
+}
+const cleanSheetName=(s:string)=>normalizeName(s.replace(/\s*\([AC]\)\s*$/,'').replace(/&#39;|&apos;/g,"'"));
+export function playingSheet(pbp:any,rail:any,report:string,now=Date.now()):GameSheet|null {
+  const id=pbp?.id,start=pbp?.startTimeUTC,date=pbp?.gameDate;
+  const teams=[pbp?.awayTeam,pbp?.homeTeam];
+  if (!Number.isSafeInteger(id)||!/^\d{4}-\d\d-\d\d$/.test(date)||!Number.isFinite(Date.parse(start))||
+      teams.some(t=>!Number.isSafeInteger(t?.id)||!t?.abbrev)||teams[0].id===teams[1].id)return null;
+  const sheet:GameSheet={date,gameId:id,start,away:teams[0].abbrev,home:teams[1].abbrev,checked:now,
+    status:'waiting',active:{},scratches:[]};
+  if(!['PRE','FUT'].includes(pbp.gameState)||pbp.gameScheduleState!=='OK'||Date.parse(start)<=now||
+     pbp.plays?.length>0) return {...sheet,status:'closed'};
+  const spots=pbp.rosterSpots;
+  const sides=['awayTeam','homeTeam'];
+  const cuts=sides.map(k=>rail?.gameInfo?.[k]?.scratches);
+  if(cuts.every(Array.isArray))sheet.scratches=cuts.flat().map(x=>x?.id).filter(id=>Number.isSafeInteger(id)&&id>0);
+  if(!Array.isArray(pbp.plays)||pbp.gameState!=='PRE'||!Array.isArray(spots)||spots.length<40||
+    spots.some(s=>!Number.isSafeInteger(s?.playerId)||s.playerId<=0||!teams.some(t=>t.id===s.teamId))||
+    new Set(spots.map(s=>s.playerId)).size!==spots.length)return sheet;
+
+  // Require the correct day/game and a published starting group on each side.
+  // The early page may show 23 per team, zero starters and no scratch section.
+  const fullDate=new Date(date+'T12:00Z').toLocaleDateString('en-US',{timeZone:'UTC',month:'long',day:'numeric',year:'numeric'});
+  const marker=report.indexOf('id="Scratches"');
+  const blocks=report.slice(0,marker).split(/>Name<\/td>/i).slice(1);
+  const hasReport=marker>0&&report.includes('Club Playing Roster')&&report.includes(fullDate)&&
+    report.includes('>Game '+String(id).slice(-4)+'</td>')&&blocks.length===2&&
+    !/Start&nbsp;\d|>Final<|>In Progress</i.test(report);
+  const active:Record<string,string>={};
+  for(const [i,team] of teams.entries()){
+    const members=spots.filter(s=>s.teamId===team.id);
+    let dressed=members.filter(s=>!sheet.scratches.includes(s.playerId));
+    if(hasReport){
+      const names=Array.from(blocks[i].matchAll(/<tr>\s*<td[^>]*>(\d+)<\/td>\s*<td[^>]*>([CDLWRG])<\/td>\s*<td([^>]*)>([^<]+)<\/td>/gi));
+      if(names.length!==20 || names.filter(m=>m[3].includes('bold')).length!==6)return sheet;
+      const selected=names.map(m=>members.find(s=>s.sweaterNumber===Number(m[1])&&
+        (m[2]==='G')===(s.positionCode==='G')&&
+        cleanSheetName(m[4])===cleanSheetName([s.firstName?.default,s.lastName?.default].join(' '))));
+      if(selected.some(s=>!s||sheet.scratches.includes(s.playerId))||new Set(selected).size!==20)return sheet;
+      dressed=selected;
+    }else{
+      // Require an explicit scratch list on both sides and the reduced official roster.
+      if(marker>0||!Array.isArray(cuts[i])||!cuts[i].length||cuts[i].some((s:any)=>!Number.isSafeInteger(s?.id)||s.id<=0)||
+        members.length!==20)return sheet;
+    }
+    const skaters=dressed.filter(s=>['C','L','R','D','W'].includes(s.positionCode));
+    if(dressed.length!==20||skaters.length!==18||dressed.filter(s=>s.positionCode==='G').length!==2)return sheet;
+    for(const s of skaters)active[String(s.playerId)]=team.abbrev;
+  }
+  return {...sheet,status:'confirmed',active};
+}
+
+export function currentSheet(s:GameSheet|undefined,g:NhlGameMatchup,date:string,now=Date.now()){
+  if(!s || date!==s.date || g.gameId!==s.gameId || g.startTimeUtc!==s.start ||
+    g.awayTeam!==s.away||g.homeTeam!==s.home || !['FUT','PRE'].includes(g.state||'') ||
+    !(Date.parse(s.start)>now) || !Number.isFinite(s.checked) || now-s.checked< -15000)return;
+  if(s.status==='closed')return s;
+  if(now-s.checked>=120000)return s.scratches.length?{...s,active:{},status:'waiting' as const}:undefined;
+  return s;
+}
+
+export function skaterStatus(p:NhlPlayerSnapshot,s:GameSheet|undefined,manual:boolean):AvailabilityStatus{
+  if(s?.status==='closed')return 'NOT_IN_LINEUP';
+  if(s?.scratches.includes(p.playerId))return 'SCRATCHED';
+  if(p.availability && p.availability!=='UNKNOWN'&&p.availability!=='ACTIVE')return p.availability;
+  if(s?.status==='confirmed')return s.active[String(p.playerId)]===p.team?'ACTIVE':'NOT_IN_LINEUP';
+  return manual?'ACTIVE':'UNKNOWN';
 }

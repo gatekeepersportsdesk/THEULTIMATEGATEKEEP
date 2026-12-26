@@ -1,3 +1,7 @@
+import {compareMarket} from '../../lib/context21';
+import {priceLine} from '../../model/nhl_engine';
+import {boundQuote} from '../../lib/nhl_evidence';
+import { ContextComparison } from './ContextComparison';
 import { getTodayIsoDate } from '../../lib/dates';
 import { teamShotsAllowed, getNhl2026GoalieForTeam, getNhl2026GoalieGbg, getNhl2026SkaterPrior, getNhl2026PlayerLineCombo } from '../../lib/nhl_2026_priors';
 import React, { useState, useEffect, useMemo } from 'react';
@@ -267,11 +271,30 @@ export const NhlDesk: React.FC<NhlDeskProps> = ({
         </div>
         {!historical&&<button onClick={onOpenScreenshotUpload} className="text-xs text-cyan-300">Upload lines screenshot</button>}
       </div>
-      {!historical&&<details className="bg-[#121824] p-3 rounded-xl border border-slate-800 text-xs text-slate-300">
-        <summary className="cursor-pointer text-cyan-200">BET99 prices · import or verify manual entry</summary>
+      {!historical&&<PriceResearch key={'prices-'+date} {...{date,projections,games,oddsMap,settings}}/>}
+      <ContextComparison key={'comparison-' + date} date={date} games={games} projections={projections} />
+      {!historical&&<section className="bg-[#121824] p-3 rounded-xl border border-slate-800 text-xs text-slate-300">
+        <strong className="text-cyan-200">Lineups &amp; BET99 prices · {date}</strong>
         {oddsPanel}
-      </details>}
+      </section>}
       {statusLines.length>0&&<p className="text-xs text-slate-400">{statusLines.join(' · ')}</p>}
+      {!historical&&(()=>{
+        const rejected=todaysPlays.filter(p=>!p.isEdge&&!p.isSafe);
+        const why=(p:DeskPlayItem)=>p.exclusion||p.engineReason||'No EDGE or SAFE classification';
+        const reasons=new Map<string,number>();
+        rejected.forEach(p=>reasons.set(why(p),(reasons.get(why(p))||0)+1));
+        const counts=[...reasons].sort((a,b)=>b[1]-a[1]);
+        const edge=todaysPlays.filter(p=>p.isEdge);
+        return <section className="bg-slate-900 border border-slate-700 rounded-xl p-3 text-xs text-slate-300 space-y-2">
+          <strong className="text-cyan-200">NHL screening · {date}</strong>
+          <p>{games.length} games · {projections.length} projections · {todaysPlays.length} evaluated offers · {edge.length} EDGE across {new Set(edge.map(p=>p.gameId).filter(Boolean)).size} identified games · {rejected.length} outside EDGE and SAFE</p>
+          <p>{!games.length?'No games loaded. Check the date and schedule feed.':!projections.length?'No projections loaded. Check player data and the feed status.':!todaysPlays.length?'No offers reached screening. Check BET99 price imports and player matching.':!edge.length?'No EDGE offers. Check verified prices, player availability and the reasons below.':"Offer counts precede final ticket and timing checks."}</p>
+          {counts.length>0&&<details open><summary className="cursor-pointer">Review exclusions · {counts[0][0]} ({counts[0][1]})</summary>
+            <div className="max-h-64 overflow-auto">{counts.map(([reason,n])=><p key={reason}>{n} × {reason}</p>)}<hr/>
+            {rejected.map((p,i)=><p key={i}>{p.player} · {p.market} {p.side} {p.line} @ {p.odds} · {why(p)}</p>)}</div>
+          </details>}
+        </section>
+      })()}
       {/* Today's Plays (Multi-Market: Shots + Points) */}
       <TodaysPlaysSection key={date}
         sportLabel="NHL"
@@ -284,7 +307,7 @@ export const NhlDesk: React.FC<NhlDeskProps> = ({
         onLogBet={onLogBet}
       />
 
-      <details className="space-y-3 rounded-xl bg-[#101927] border border-slate-800 p-3">
+      <details open className="space-y-3 rounded-xl bg-[#101927] border border-slate-800 p-3">
         <summary className="text-cyan-200 cursor-pointer text-sm">Player research & manual odds · individual lines and model details</summary>
         <p className="text-xs text-slate-400">These filters only change the research table. The shared picks and ticket filters are above.</p>
       {/* Pick of the Day (NHL Shots + Points) */}
@@ -435,7 +458,7 @@ export const NhlDesk: React.FC<NhlDeskProps> = ({
         )}
       </div>
 
-      {!historical && games.length>0 && <details className="rounded-xl bg-[#121824] p-3 text-xs text-slate-300">
+      {!historical && games.length>0 && <details open className="rounded-xl bg-[#121824] p-3 text-xs text-slate-300">
         <summary className="cursor-pointer text-cyan-300">MoneyPuck · team defense, goalie form and line usage · {date}</summary>
         <p className="py-2">Shots allowed per 60 minutes · season / L10 / L20. Goalie save percentage · L5 / L10 / L20. Most-used goalies and historical lines are unconfirmed for this slate.</p>
         {games.flatMap(g=>[g.homeTeam,g.awayTeam]).map(team=>{
@@ -465,7 +488,7 @@ export const NhlDesk: React.FC<NhlDeskProps> = ({
           <div key={`${p.playerId}_${p.gameId}`}>
             {(best || (fullModel && issue)) && (
               <div className="flex flex-wrap gap-1.5 px-2 pb-0.5 text-[10px] font-mono">
-                {best && <span className="px-1.5 py-0.5 rounded border border-emerald-700 text-emerald-300 bg-emerald-950/40">BEST LINE {best.side.toUpperCase()} {best.line}{best.ev !== null ? ` · EV ${(best.ev * 100).toFixed(1)}%` : best.edge !== null ? ` · edge ${best.edge.toFixed(1)}pp` : ''}</span>}
+                {best && <span className={'px-1.5 py-0.5 rounded border '+(best.ev==null?'text-slate-400':best.ev<0?'text-red-300':'text-amber-200')}>{best.ev!=null&&best.ev<=0?'NO POSITIVE EV':'LINE COMPARISON'} {best.side.toUpperCase()} {best.line}{best.ev !== null ? ` · EV ${(best.ev * 100).toFixed(1)}%` : best.edge !== null ? ` · edge ${best.edge.toFixed(1)}pp` : ''}</span>}
                 {fullModel && issue && <span className="px-1.5 py-0.5 rounded border border-amber-700 text-amber-300 bg-amber-950/30">not bettable: {issue}</span>}
               </div>
             )}
@@ -489,3 +512,61 @@ export const NhlDesk: React.FC<NhlDeskProps> = ({
     </div>
   );
 };
+
+function PriceResearch({date,projections,games,oddsMap,settings}:Pick<NhlDeskProps,'date'|'projections'|'games'|'oddsMap'|'settings'>){
+ const [search,find]=useState(''),[market,choose]=useState('all'),[status,filter]=useState('all');
+ const [now,tick]=useState(Date.now);
+ useEffect(()=>{const id=setInterval(()=>tick(Date.now()),15000);return ()=>clearInterval(id)},[]);
+ const rows=useMemo(()=>Object.entries(oddsMap).flatMap(([key,q])=>{
+   const [kind,id,l]=key.split(':'),line=Number(l);
+   if((kind!=='sog'&&kind!=='pts')||!Number.isFinite(line))return [];
+   const matches=projections.filter(p=>p.playerId===Number(id));
+   if(matches.length!==1)return [];
+   const p=matches[0],g=games.find(g=>g.gameId===p.gameId),mp=marketOf(p,kind);
+   if(!g||!mp||!['PRE','FUT'].includes(g.state||'')||!(Date.parse(g.startTimeUtc)>Date.now()))return [];
+   const age=Date.now()-Date.parse(q.asOf||'');
+   const fresh=boundQuote(q,p,date)&&age>=0&&age<3600000;
+   const availability=p.availability||'UNKNOWN';
+   const real=p.inputsSource==='REAL'&&p.oppSource==='live';
+   const valid=real&&['ACTIVE','UNKNOWN'].includes(availability);
+   const alt=valid?compareMarket(p,kind):undefined;
+   const b=alt?priceLine(alt.mean21,alt.r,line):null;
+   const a=mp.probs[line]||priceLine(mp.mu,mp.r,line);
+   const variance=getNhlMarketVariance(p,kind,line,q);
+   const offer=buildCanonicalNhlOffer(p,kind,line,q,settings,date);
+   const quote=fresh?Math.floor(age/60000)+'m old':age>=3600000?'Expired':'Unverified';
+   const reason=!fresh?quote:availability!=='ACTIVE'?'Availability '+availability:!real?'Check inputs or opponent':offer?.gateReason||offer?.engineReason||'Review official board';
+   const sides=(['OVER','UNDER'] as const).flatMap(side=>{
+     const over=side==='OVER',price=over?q.over:q.under;
+     if(price==null||Math.abs(price)<100)return [];
+     const pa=over?a.p_over:a.p_under,pb=b?(over?b.p_over:b.p_under):null;
+     const profit=price>0?price/100:100/-price;
+     const ev=valid&&fresh?pa*profit-(1-pa-a.p_push):null;
+     const eligible=availability==='ACTIVE'&&offer?.isActionableEdge&&offer.side===side;
+     const logs=(kind==='sog'?p.recentShots:p.recentPoints)||[];
+     const form=computePlayerCardForm(logs,line,side,{oppFactor:mp.oppFactor,edge:0,marketLabel:kind});
+     return [{side,price,pa:valid?pa:null,pb,ev,eligible,form,profit}];
+   });
+   return sides.length?[{key,kind,p,line,availability,quote,reason,variance,mp,alt,sides,fresh}]:[];
+ }),[date,projections,games,oddsMap,settings,now]);
+ const shown=rows.filter(r=>(market==='all'||market===r.kind)&&(status==='all'||(status==='fresh'?r.fresh:status===r.availability))&&[r.p.name,r.p.team,r.p.opp].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+ const pct=(x:number|null)=>x==null?'—':(100*x).toFixed(1)+'%';
+ const css='bg-slate-950 border border-slate-700 p-2 rounded';
+ if(!rows.length)return null;
+ return <details open className="border border-cyan-900 rounded-xl bg-slate-900 p-3 text-xs text-slate-300">
+ <summary className="cursor-pointer font-bold text-cyan-200">Priced research · {shown.length}/{rows.length} lines · {rows.filter(r=>r.fresh).length} verified · {date}</summary>
+ <p className="my-2">Conditional on dressing. UNKNOWN stays unconfirmed. No projected lineup feed. Cash EV uses 2.0. Last column shows winnings if a $2 bonus wins and the stake is withheld. Check actual terms. Research only.</p>
+ <div className="flex flex-wrap gap-2 mb-2"><input className={css} placeholder="Find priced skaters" value={search} onChange={e=>find(e.target.value)}/>
+ <select aria-label="Research market" className={css} value={market} onChange={e=>choose(e.target.value)}><option value="all">Both markets</option><option value="sog">Shots</option><option value="pts">Points</option></select>
+ <select aria-label="Research status" className={css} value={status} onChange={e=>filter(e.target.value)}><option value="all">All statuses</option><option value="fresh">Verified prices</option><option value="UNKNOWN">Unconfirmed</option><option value="ACTIVE">Active</option></select></div>
+ <div className="overflow-auto max-h-80"><table className="w-full text-left tabular-nums"><thead className="sticky top-0 bg-slate-950"><tr>{['Player / details','Market','Price','2.0','2.1','Δ pp','L5 / L10','Cash EV','$2 win'].map(h=><th className="p-2 whitespace-nowrap" key={h}>{h}</th>)}</tr></thead>
+ <tbody>{shown.map(r=><React.Fragment key={r.key}>
+ <tr className="border-t border-slate-600"><td colSpan={9} className="py-2"><details><summary className="cursor-pointer"><b>{r.p.name}</b> · {r.p.team} v {r.p.opp} · {r.quote} · <span className={r.availability==='ACTIVE'?'text-cyan-200':r.availability==='UNKNOWN'?'text-amber-200':'text-red-300'}>{r.availability}</span> {r.variance.isHighVariance?' · HIGH VARIANCE':''}</summary>
+ <p>{r.reason} · {r.variance.reasons.join(' · ')}</p>
+ <p>2.0 · {r.mp.contextAdjustments?.map(f=>f.label).join(' · ')||'Neutral'}</p>
+ <p>2.1 · {r.alt?r.alt.factors21.map(f=>f.label).join(' · ')||'Neutral':'Unavailable'}</p></details></td></tr>
+ {r.sides.map(s=><tr key={s.side} className="whitespace-nowrap"><td>{s.side}</td><td>{r.kind.toUpperCase()} {r.line}</td><td>{s.price>0?'+':''}{s.price}</td><td>{pct(s.pa)}</td><td>{pct(s.pb)}</td><td>{s.pb!=null&&s.pa!=null?((s.pb-s.pa)*100).toFixed(1):'—'}</td>
+ <td>{s.form?.l5.games?s.form.l5.hits+'/'+s.form.l5.games:'—'} · {s.form?.l10.games?s.form.l10.hits+'/'+s.form.l10.games:'—'}</td>
+ <td className={s.ev==null||s.ev===0?'text-slate-400':s.ev<0?'text-red-300':s.eligible?'text-emerald-300':'text-amber-200'}>{pct(s.ev)}</td><td>{s.ev!=null?'$'+(2*s.profit).toFixed(2):'—'}</td></tr>)}
+ </React.Fragment>)}</tbody></table></div></details>
+}

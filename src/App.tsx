@@ -1,4 +1,6 @@
-import {boundQuote,cutoff,freshQuote} from './lib/nhl_evidence';
+import {useResearch22} from './components/nhl/ForecastPanel22';
+import {collectPairs as captureStudyPairs,journal as saveStudyPairs} from './lib/context21';
+import {boundQuote,cutoff,freshQuote,manualLineTime,lineupUsable} from './lib/nhl_evidence';
 import {HistoryTransfer} from './components/common/HistoryTransfer';
 import React, { useState, useEffect, useRef } from 'react';
 import { Header, ActiveSport } from './components/Header';
@@ -49,7 +51,7 @@ import { fetchLiveMlbGames } from './lib/live_schedule';
 import { fetchNflSlate, gamesById, fetchNflGrades } from './lib/live_nfl';
 import {
   fetchNhlSchedule, fetchNhlTeam, fetchNhlFactors, fetchNhlInjuries, fetchNhlBoxes,
-  normalizeNhlTeam, applyInjuries, gradeNhlLedger, NhlInjury
+  normalizeNhlTeam, applyInjuries, gradeNhlLedger, NhlInjury, currentSheet, skaterStatus, type GameSheet
 } from './lib/nhl_data';
 import { parseOdds as parseOddsShared } from './lib/odds';
 import { ScreenshotUploadModal, ExtractedPropLine } from './components/common/ScreenshotUploadModal';
@@ -119,6 +121,7 @@ export default function App() {
   // Load external player rate priors (NFL, NBA, NHL 2026) and picker seed history on mount
   useEffect(() => {
     loadPlayerPriorsClient();
+    loadPickerSeedClient();
     Promise.all([loadNhlContextPriorsClient(), loadNhl2026PriorsClient()])
       .then(ok => { if (ok.every(Boolean)) setPriorsVersion(1); else setPriorsVersion(-1); })
       .catch(() => setPriorsVersion(-1));
@@ -606,7 +609,16 @@ export default function App() {
   const [nhlReload, setNhlReload] = useState(0);
   const [draftActive,stageActive]=useState<Record<string,number>>({});
   const [lineups,confirmLineup]=useState<Record<string,number>>({});
-  const [manualBet99, setManualBet99] = useState(false);
+  const [verifiedAt,setVerifiedAt]=useState(0);
+  const [lineupQuery,setLineupQuery]=useState('');
+  const manualBet99=!!manualLineTime(undefined,null,verifiedAt);
+  const slateEpoch=React.useRef(0);
+  React.useLayoutEffect(()=>{
+    slateEpoch.current++;
+    setShowScreenshotModal(false);
+  },[activeSport,nhlDate,nhlReload]);
+  const screenEpoch=slateEpoch.current;
+  const setManualBet99=(checked:boolean)=>setVerifiedAt(checked?Date.now():0);
   const [loadedNhlDate, setLoadedNhlDate] = useState('');
   const [nhlClock, setNhlClock] = useState(Date.now);
   const dayRef = React.useRef(getTodayIsoDate());
@@ -658,12 +670,12 @@ export default function App() {
     const next = Math.min(...[
       ...nhlLiveGames.map(g=>Date.parse(g.startTimeUtc)),
       ...Object.values(nhlOdds.map).map(q=>Date.parse(q.asOf??'')+3600000),
-      ...Object.values(lineups).map(ts=>ts+6*3600000)
+      verifiedAt+3600000, ...Object.values(lineups).map(ts=>ts+6*3600000)
     ].filter(t=>t>nhlClock));
     const timer = window.setTimeout(update, Math.max(10, Math.min(60000, next-Date.now()+5)));
     window.addEventListener('focus', update);
     return () => { clearTimeout(timer); window.removeEventListener('focus', update); };
-  }, [nhlLiveGames, nhlClock, nhlOdds.map, lineups]);
+  }, [nhlLiveGames, nhlClock, nhlOdds.map, lineups,verifiedAt]);
   const [nhlSettings, setNhlSettings] = useState<NhlSettings>({
     edgeThreshold: NHL_CONFIG.edgeMinPts,
     maxJuice: -175,
@@ -687,6 +699,8 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     setLoadedNhlDate('');
+    setLineupQuery('');stageActive({});
+    confirmLineup({});
     setManualBet99(false);
     setNhlExtraSkaters([]);
     setNhlLiveGames([]);
@@ -727,28 +741,100 @@ export default function App() {
     return () => { cancelled = true; };
   }, [nhlDate, nhlReload]);
 
+  const [sheets,setSheets]=useState<Record<number,GameSheet>>({});
+  const [sheetError,setSheetError]=useState(false);
+  useEffect(()=>{
+    setSheets({});setSheetError(false);
+    if(loadedNhlDate!==nhlDate||nhlDate!==getTodayIsoDate()||!nhlLiveGames.length)return;
+    let cancelled=false, timer:number;
+    let busy=false;
+    async function poll(){
+      if(busy||cancelled)return;
+      clearTimeout(timer);
+      busy=true;
+      try{await checkGames()}finally{busy=false}
+    }
+    async function checkGames(){
+      const now=Date.now();
+      const games=nhlLiveGames.filter(g=>['FUT','PRE'].includes(g.state||'')&&Date.parse(g.startTimeUtc)>now);
+      if(cancelled||!games.length||getTodayIsoDate()!==nhlDate)return;
+      const entries=await Promise.all(games.map(async g=>{
+        try {
+          const res=await fetch('/api/nhl/playing/'+g.gameId,{cache:'no-store',signal:AbortSignal.timeout(20000)});
+          if(!res.ok)return;
+          const value=await res.json();
+          if(!value?.active||!Array.isArray(value.scratches)||!['waiting','confirmed','closed'].includes(value.status))return;
+          return currentSheet(value,g,nhlDate);
+        }catch{return;}
+      }));
+      if(cancelled)return;
+      setSheetError(entries.some(e=>!e));
+      setSheets(prev=>{
+        const next:Record<number,GameSheet>={};
+        games.forEach((g,i)=>{
+          const old=prev[g.gameId],v=entries[i];
+          // A lost connection cannot promote a scratched player or reopen a closed game.
+          if(old?.status==='closed')next[g.gameId]=old;
+          else if(v)next[g.gameId]=v;
+          else if(old)next[g.gameId]={...old,status:'waiting',active:{}};
+        });
+        return next;
+      });
+      timer=window.setTimeout(poll,45000);
+    }
+    const resume=()=>{if(!document.hidden)void poll()};
+    document.addEventListener('visibilitychange',resume);
+    window.addEventListener('online',resume);
+    void poll();
+    const refreshInjuries=window.setInterval(async()=>{
+      const injuries=await fetchNhlInjuries();
+      if(!cancelled && injuries!==null)setNhlInjuries(injuries);
+    },300000);
+    return ()=>{cancelled=true;clearTimeout(timer);clearInterval(refreshInjuries);
+      document.removeEventListener('visibilitychange',resume);
+      window.removeEventListener('online',resume);};
+  },[nhlDate,loadedNhlDate,nhlLiveGames,nhlReload]);
+
   const nhlProjections = React.useMemo(() => {
     applyNhlTuning(nhlTuning); // the engine reads the live config; priors are user-overridable
     const list: ReturnType<typeof projectNhlSkater>[] = [];
     if (nhlDate !== loadedNhlDate || nhlDate !== nhlOdds.date || nhlDate < getTodayIsoDate() || priorsVersion!==1 || nhlDate<=cutoff) return list;
     nhlLiveGames.forEach(g => {
       if (!(Date.parse(g.startTimeUtc) > Date.now()) || !['FUT','PRE'].includes(g.state??'')) return;
+      const sheet=currentSheet(sheets[g.gameId],g,nhlDate);
+      if(sheet?.status==='closed')return;
       const away = normalizeNhlTeam(g.awayTeam);
       const home = normalizeNhlTeam(g.homeTeam);
       const withExtras = (team: string) => {
         const base = nhlSkatersByTeam[team] || [];
         const extras = nhlExtraSkaters.filter(x => x.team === team && !base.some(b => fuzzyMatchName(b.name, x.name)));
         return applyInjuries([...base, ...extras], nhlInjuries).map(p=>{
-          const checked=lineups[[nhlDate,g.gameId,p.playerId].join(':')];
-          const active=p.availability==='UNKNOWN'&&checked>0&&Date.now()>=checked&&Date.now()-checked<6*3600000;
-          return enrichNhlSkaterWith2026Priors(active?{...p,availability:'ACTIVE'}:p);
+          const checked=lineups[[nhlDate,g.gameId,p.playerId,team,team===away?home:away,g.startTimeUtc].join(':')];
+          const availability=skaterStatus(p,sheet,lineupUsable(checked,g.startTimeUtc));
+          return enrichNhlSkaterWith2026Priors({...p,availability});
         });
       };
       withExtras(away).forEach(p => list.push({ ...projectNhlSkater(p, home, nhlFactors ?? undefined), gameId: g.gameId }));
       withExtras(home).forEach(p => list.push({ ...projectNhlSkater(p, away, nhlFactors ?? undefined), gameId: g.gameId }));
     });
     return list;
-  }, [nhlLiveGames, nhlSkatersByTeam, nhlExtraSkaters, nhlInjuries, nhlFactors, nhlTuning, priorsVersion, nhlDate, loadedNhlDate, nhlOdds.date, nhlClock,lineups]);
+  }, [nhlLiveGames, nhlSkatersByTeam, nhlExtraSkaters, nhlInjuries, nhlFactors, nhlTuning, priorsVersion, nhlDate, loadedNhlDate, nhlOdds.date, nhlClock,lineups,sheets]);
+  // The visible comparison handles the desk. Keep the same add-only journal on other tabs.
+  const [captureIssue,setCaptureIssue]=useState(false);
+  useEffect(()=>{
+    if(activeSport==='nhl' && activeSubTab==='desk')return;
+    if(nhlDate!==loadedNhlDate||nhlDate!==getTodayIsoDate())return;
+    let alive=true;
+    async function save(){
+      const pairs=captureStudyPairs(nhlDate,nhlLiveGames,nhlProjections);
+      if(!pairs.length)return;
+      await saveStudyPairs(pairs);
+      if(alive)setCaptureIssue(false);
+    }
+    void save().catch(()=>{if(alive)setCaptureIssue(true)});
+    return ()=>{alive=false};
+  },[activeSport,activeSubTab,nhlDate,loadedNhlDate,nhlLiveGames,nhlProjections]);
+
 
   const pricedNhl=React.useMemo<NhlOddsMap>(()=>{
     if(nhlDate!==nhlOdds.date)return {};
@@ -763,11 +849,15 @@ export default function App() {
     setNhlOdds(prev => {
       if (prev.date !== nhlDate) return prev;
       const key = nhlOddsKey(market, playerId, line);
-      const book = manualBet99 ? 'bet99' : undefined;
-      const p=nhlProjections.find(x=>x.playerId===playerId);
-      if(!p||!p.gameId)return prev;
-      const sameBook = prev.map[key]?.book?.toLowerCase() === book && (!book||boundQuote(prev.map[key],p,nhlDate));
-      const entry = { ...(sameBook ? prev.map[key] : {}), [side]: val, book, playerId,gameId:p.gameId,team:p.team,opp:p.opp,date:nhlDate, asOf: new Date().toISOString() };
+      const matches=nhlProjections.filter(x=>x.playerId===playerId);
+      const p=matches[0],game=nhlLiveGames.find(g=>g.gameId===p?.gameId);
+      if(matches.length!==1||!p?.gameId||!game||!(Date.parse(game.startTimeUtc)>Date.now())||nhlDate<getTodayIsoDate())return prev;
+      const prior=prev.map[key];
+      const carry=boundQuote(prior,p,nhlDate)&&Date.parse(prior.asOf!)===verifiedAt?prior:undefined;
+      const opposite=side==='over'?'under':'over';
+      const time=manualLineTime(carry?.asOf,carry?.[opposite],verifiedAt);
+      const base=time?carry:prior?.book?undefined:prior;
+      const entry={...base,[side]:val,book:time?'bet99':undefined,playerId,gameId:p.gameId,team:p.team,opp:p.opp,date:nhlDate,asOf:time};
       const next = { ...prev.map };
       if (entry.over == null && entry.under == null) delete next[key];
       else next[key] = entry;
@@ -1420,35 +1510,77 @@ export default function App() {
       })}
       onApply={(plan, replace) => { setNbaOdds(prev => ({ ...prev, map: mergeOddsMap(prev.map, plan, replace) })); return countMsg(plan.matched, plan.unmatched.length); }} />
   );
+  const lineupId=(p:typeof nhlProjections[number])=>[nhlDate,p.gameId,p.playerId,p.team,p.opp,nhlLiveGames.find(g=>g.gameId===p.gameId)?.startTimeUtc].join(':');
+  const sheetFor=(id:number|undefined)=>{
+    const game=nhlLiveGames.find(g=>g.gameId===id);
+    return game?currentSheet(sheets[game.gameId],game,nhlDate):undefined;
+  };
+  const expiredCount=Object.entries(pricedNhl).filter(([k])=>{
+    const stamp=Date.parse(nhlOdds.map[k]?.asOf||'');
+    return Number.isFinite(stamp)&&Date.now()-stamp>=3600000;
+  }).length;
+  const research22=useResearch22({date:nhlDate,games:nhlLiveGames,players:nhlProjections,
+    odds:nhlOdds.date===nhlDate?nhlOdds.map:{},settings:nhlSettings,tuning:nhlTuning,
+    evidence:{lineups,sheets,injuriesAvailable:nhlInjuries!=null}},activeSport==='nhl');
   const nhlOddsPanel = (
     <>
     <div className="text-xs text-slate-300 space-y-2 mt-3">
-      <p>Confirm only skaters independently verified in this game’s lineup. Unlisted players remain UNKNOWN. Confirmations last up to six hours in this tab. A listed injury blocks selection.</p>
-      <details><summary className="cursor-pointer text-cyan-300">Confirm active players · {nhlDate} · {nhlProjections.filter(p=>p.availability==='ACTIVE').length} confirmed</summary>
+      <div className="space-y-1">
+       <strong className="text-cyan-200">NHL playing rosters · {nhlDate===getTodayIsoDate()?'automatic checks':'available on game day'}</strong>
+       <p>Checks the NHL game feed and playing roster before puck drop. Active means dressed for this game. Projected names stay unknown. A listed injury or scratch blocks selection.</p>
+       {sheetError&&<p className="text-amber-300">At least one NHL lineup feed is unavailable. Missing confirmations stay unknown.</p>}
+       {nhlLiveGames.map(g=>{
+         const report=sheetFor(g.gameId);
+         const closed=report?.status==='closed'||!(Date.parse(g.startTimeUtc)>Date.now())||!['FUT','PRE'].includes(g.state||'');
+         const skaters=nhlProjections.filter(p=>p.gameId===g.gameId);
+         return <p key={g.gameId}>{g.awayTeam} @ {g.homeTeam} · {closed?'Closed for pregame':<>
+           {report?.status==='confirmed'?'NHL roster posted':'Awaiting confirmed roster'} · {skaters.filter(p=>p.availability==='ACTIVE').length} active · {skaters.filter(p=>p.availability==='UNKNOWN').length} unknown
+           {report&&' · checked '+new Date(report.checked).toLocaleTimeString()}
+         </>}</p>;
+       })}
+       <p className="text-amber-200">{Object.keys(validNhl).length} verified price lines of {Object.keys(pricedNhl).length} · {expiredCount} expired · {Object.keys(draftActive).length} pending lineup edits</p>
+       <p>Prices and lineups are separate. An expired quote needs a new price check. Screenshot imports are research only.</p>
+      </div>
+      <details><summary className="cursor-pointer text-cyan-300">Confirm active players · optional manual checks · {nhlProjections.filter(p=>p.availability==='ACTIVE').length} confirmed</summary>
+       <p>Use only independent game-specific evidence. Manual checks expire after six hours or at game start and clear when the slate reloads. NHL-confirmed rows are read-only.</p>
        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 max-h-64 overflow-auto py-2">
-       {[...nhlProjections].sort((a,b)=>Number(!!Object.values(pricedNhl).find(q=>String(q.playerId)===String(b.playerId)))-Number(!!Object.values(pricedNhl).find(q=>String(q.playerId)===String(a.playerId)))||a.name.localeCompare(b.name)).map(p=>{
-        const key=[nhlDate,p.gameId,p.playerId].join(':');
-        return <label className="p-1" key={key}><input type="checkbox" aria-label={'Confirmed active '+p.name} disabled={!['ACTIVE','UNKNOWN'].includes(p.availability)} checked={p.availability==='ACTIVE'||!!draftActive[key]} onChange={e=>{
-          const ts=e.target.checked?Date.now():0;
-          stageActive(prev=>({...prev,[key]:ts}));
-          if(!ts)confirmLineup(prev=>({...prev,[key]:0}));
-        }}/> {p.name} · {p.team} v {p.opp} · {p.availability}</label>
+       <input className="col-span-full sticky top-0 p-2 bg-slate-900" placeholder="Search player, team or opponent" value={lineupQuery} onChange={e=>setLineupQuery(e.target.value)}/>
+       {nhlProjections.filter(p=>[p.name,p.team,p.opp].join(' ').toLowerCase().includes(lineupQuery.trim().toLowerCase())).sort((a,b)=>Number(!!Object.values(pricedNhl).find(q=>String(q.playerId)===String(b.playerId)))-Number(!!Object.values(pricedNhl).find(q=>String(q.playerId)===String(a.playerId)))||a.name.localeCompare(b.name)).map(p=>{
+        const key=lineupId(p),ts=draftActive[key]??lineups[key];
+        const start=nhlLiveGames.find(g=>g.gameId===p.gameId)?.startTimeUtc||'';
+        const applied=p.availability==='ACTIVE';
+        const staged=Object.hasOwn(draftActive,key);
+        return <label className="p-1" key={key}><input type="checkbox" aria-label={'Confirmed active '+p.name}
+          disabled={sheetFor(p.gameId)?.status==='confirmed'||!['ACTIVE','UNKNOWN'].includes(p.availability)||!(Date.parse(start)>Date.now())}
+          checked={sheetFor(p.gameId)?.status==='confirmed'||!['ACTIVE','UNKNOWN'].includes(p.availability)?applied:staged?!!ts:applied} onChange={e=>{
+            const value=e.target.checked?Date.now():0;
+            stageActive(prev=>({...prev,[key]:value}));
+          }}/> {p.name} · {p.team} v {p.opp} · {sheetFor(p.gameId)?.status==='confirmed'||!['ACTIVE','UNKNOWN'].includes(p.availability)?p.availability:staged?(ts?'Pending confirmation':'Pending removal'):p.availability}
+          {!!ts&&sheetFor(p.gameId)?.status!=='confirmed'&&lineupUsable(ts,start)&&<small className="block">Manual · {new Date(ts).toLocaleTimeString()} → {new Date(Math.min(ts+21600000,Date.parse(start))).toLocaleString()}</small>}</label>
        })}</div>
        <button type="button" className="rounded px-3 py-2 font-bold bg-cyan-900 text-white" onClick={()=>{
-         const batch=Object.fromEntries(Object.entries(draftActive).filter(([k])=>k.startsWith(nhlDate+':')));
+         const allowed=new Map(nhlProjections.filter(p=>['ACTIVE','UNKNOWN'].includes(p.availability)).map(p=>[lineupId(p),nhlLiveGames.find(g=>g.gameId===p.gameId)?.startTimeUtc||'']));
+         const batch=Object.fromEntries(Object.entries(draftActive).filter(([k,v])=>allowed.has(k)&&(!v||lineupUsable(v,allowed.get(k)!))));
          confirmLineup(prev=>({...prev,...batch}));stageActive({});
        }}>Apply lineup checks</button>
-       <p>The first eligible board is recorded for performance. Apply all your checks together. Use Copy to save later lists separately.</p>
+       <button type="button" onClick={()=>stageActive({})} className="ml-3 text-cyan-200">Discard pending edits</button>
+       <p>The current board still uses applied checks until you submit. The first eligible board is recorded for performance. Apply all your checks together. Use Copy to save later lists separately.</p>
       </details>
       <button type="button" className="text-cyan-300 underline" onClick={()=>{
         const csv=['date,team,opponent,gameId,playerId,player,market,line,over,under,book,asOf',...nhlProjections.map(p=>[nhlDate,p.team,p.opp,p.gameId,p.playerId,'"'+p.name.replace(/"/g,'""')+'"','','','','','bet99',''].join(','))].join('\n');
         const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));link.download='BET99_template_'+nhlDate+'.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000);
       }}>Download this slate’s price template</button>
+      <button type="button" className="ml-3 text-cyan-300 underline" onClick={()=>{
+        const json=nhlProjections.map(p=>({date:nhlDate,team:p.team,opponent:p.opp,gameId:p.gameId,playerId:p.playerId,player:p.name,market:'',line:null,over:null,under:null,book:'bet99',asOf:''}));
+        const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(json,null,2)],{type:'application/json'}));
+        a.download='BET99_'+nhlDate+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+      }}>Download JSON template</button>
+      <p>Keep only offered rows. Duplicate a row for another line. Use sog or pts and numeric prices. Leave the unquoted side blank or null.</p>
       <p>Use exact IDs, date, teams, player, market, line and BET99 prices. Enter the real quote time in asOf with a time zone (ISO 8601). Prices expire after 60 minutes. Screenshot prices require a fresh manual check.</p>
     </div>
     <label className="flex items-center gap-2 text-xs text-slate-300">
       <input type="checkbox" checked={manualBet99} onChange={e=>setManualBet99(e.target.checked)}/>
-      I verified my manual prices against BET99 just now for {nhlDate}. CSV imports use the book column.
+      I verified my manual prices against BET99 just now for {nhlDate}. {manualBet99&&'Valid until '+new Date(verifiedAt+3600000).toLocaleTimeString()+'. '}Only newly entered prices count. Re-enter both sides for a fresh pair. A new verification clears the old opposite price on edit. Enter both sides during the same check. Editing without verification clears verified status for that line.
     </label>
     <OddsImportPanel key={nhlDate} sport="nhl"  label="NHL" date={nhlDate} existing={Object.keys(nhlOdds.map).length}
       buildPlan={(posted: PostedLine[], book: string): Plan => planApply(posted, {
@@ -1457,7 +1589,22 @@ export default function App() {
         keyFor: (m, id, l) => nhlOddsKey(m as NhlMarket, id as number, l),
         model: (m, id, l) => { const p = nhlProjections.find(x => x.playerId === id); const mp = p ? marketOf(p, m as NhlMarket) : null; if (!mp) return null; const pr = mp.probs[l] ?? priceLine(mp.mu, mp.r, l); return { pOver: pr.p_over, pUnder: pr.p_under }; }
       })}
-      onApply={(plan, replace) => { setNhlOdds(prev => prev.date !== nhlDate ? prev : ({ ...prev, map: mergeOddsMap(prev.map, plan, replace) })); return countMsg(plan.matched, plan.unmatched.length); }} />
+      onApply={(plan, replace,raw,errors) => {
+        for(const [key,q] of Object.entries(plan.entries)){
+          const player=nhlProjections.find(p=>String(p.playerId)===String(q.playerId)&&String(p.gameId)===String(q.gameId));
+          const start=nhlLiveGames.find(g=>g.gameId===player?.gameId)?.startTimeUtc;
+          if(!boundQuote(q,player,nhlDate)||!(Date.parse(start||'')>Date.now())||nhlDate<getTodayIsoDate())
+            return 'No changes. Recheck the date, event, start time and price age.';
+          const prior=nhlOdds.map[key];
+          if(boundQuote(prior,player,nhlDate)){
+            const delta=Date.parse(q.asOf!)-Date.parse(prior.asOf!);
+            if(delta<0||(!delta&&((q.over??null)!==(prior.over??null)||(q.under??null)!==(prior.under??null))))
+              return 'No changes. Older or conflicting price for '+player?.name+'. Verify the timestamp and both sides.';
+          }
+        }
+        if(replace && plan.unmatched.length)return 'No changes. Resolve rejected rows or turn off replacement.';
+        research22.save(plan,raw,errors);
+        setNhlOdds(prev => prev.date !== nhlDate ? prev : ({ ...prev, map: mergeOddsMap(prev.map, plan, replace) })); return countMsg(plan.matched, plan.unmatched.length); }} />
     </>
   );
   const mlbOddsPanel = (
@@ -1897,9 +2044,11 @@ export default function App() {
         {/* =========================================================================
             SPORT 3: NHL SHOTS ON GOAL PROPS (sog_v1)
             ========================================================================= */}
+        {captureIssue&&<p role="alert">A background study save failed. Check forecast coverage and browser storage.</p>}
         {historyWarning&&<div role="alert" className="p-3 text-amber-100 bg-red-950">A history write failed. Keep this tab open, check storage and verify your private backup before closing.</div>}
         {activeSport === 'nhl' && (
           <div>
+            {activeSubTab === 'desk' && research22.panel}
             {activeSubTab === 'desk' && (
               <NhlDesk
                 key={nhlDate}
@@ -2074,7 +2223,7 @@ export default function App() {
       {showScreenshotModal && (
         <ScreenshotUploadModal
           sport={activeSport.toUpperCase() as 'NFL' | 'MLB' | 'NHL' | 'NBA'}
-          onApplyLines={handleApplyScreenshotLines}
+          onApplyLines={(...args)=>{if(screenEpoch===slateEpoch.current)return handleApplyScreenshotLines(...args)}}
           onClose={() => setShowScreenshotModal(false)}
         />
       )}

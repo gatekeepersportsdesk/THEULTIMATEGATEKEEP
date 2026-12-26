@@ -300,7 +300,9 @@ export function getNhlContextAdjustments(
   skaterName: string,
   skaterTeam: string,
   oppTeam: string,
-  pos: 'F' | 'D' = 'F', playerId?: number
+  pos: 'F' | 'D' = 'F', playerId?: number,
+  // Explicit opt-in for the paired study. All existing callers retain 2.0.
+  study?: 'sog' | 'pts'
 ): NhlContextResult {
   if (!initialized) loadNhlContextPriorsSync();
 
@@ -311,7 +313,9 @@ export function getNhlContextAdjustments(
 
   // 1. Opposing Goalie Quality (2026 league-wide starter layer, fallback to base table)
   const oppGoalie = getNhl2026GoalieForTeam(normOpp) ?? goalieByTeam.get(normOpp);
-  if (oppGoalie) {
+  // The season leader is not proof of today's starter. Both study markets
+  // omit this proxy. Points retain the team goals-against factor in the engine.
+  if (!study && oppGoalie) {
     if (oppGoalie.tier === 'elite' || oppGoalie.savePct >= 0.915) {
       factor *= 0.92;
       adjustments.push({ label: 'Opp goalie: strong −8%', impactPct: -8 });
@@ -341,7 +345,7 @@ export function getNhlContextAdjustments(
 
   // 3. Power-Play Usage (2026 skaters layer, fallback to static table)
   const pp = getNhl2026PpForPlayer(skaterName) ?? ppByPlayer.get(normSkater);
-  if (pp) {
+  if (study !== 'sog' && pp) {
     if (pp.ppUnit === 'PP1' || pp.ppToiPerGame >= 3.0) {
       factor *= 1.12;
       adjustments.push({ label: 'PP1 +12%', impactPct: 12 });
@@ -368,7 +372,7 @@ export function getNhlContextAdjustments(
 
   // 5. Shot Quality (2026 skaters layer, fallback to static table)
   const sq = getNhl2026ShotQualityForPlayer(skaterName) ?? shotQualityByPlayer.get(normSkater);
-  if (sq) {
+  if (study !== 'sog' && sq) {
     if (sq.highDangerShotsPer60 >= 4.0 || sq.ixgPerShot >= 0.135) {
       factor *= 1.04;
       adjustments.push({ label: 'High danger +4%', impactPct: 4 });

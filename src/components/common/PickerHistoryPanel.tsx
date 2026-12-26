@@ -1,7 +1,23 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Crown, Flame, ShieldCheck, AlertCircle, CheckCircle2, XCircle, Clock, HelpCircle, Download, FileSpreadsheet, RefreshCw } from 'lucide-react';
 import {
-  getPickerPerformance,
+  Crown,
+  Flame,
+  ShieldCheck,
+  AlertCircle,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  HelpCircle,
+  Download,
+  FileSpreadsheet,
+  RefreshCw,
+  Upload,
+  FileText,
+  Trash2,
+  X
+} from 'lucide-react';
+import {
+  getPickerPerformance, getPickerImportAudit,
   getPickerPlaysForInspection,
   getSeededGameByGameRollups,
   downloadPickerExport,
@@ -12,9 +28,16 @@ import {
   getLastSweepMeta,
   countPendingPickerPlays,
   LastSweepMeta,
-  InspectedPickerPlay
+  InspectedPickerPlay,
+  loadPickerSeedClient
 } from '../../lib/picker_grading';
 import { listUserPickerSnapshots, type SavedPickerSnapshot } from '../../lib/picker_contracts';
+import {
+  PICKER_CSV_IMPORT_KEY, scoreNhl,
+  parsePickerCsv,
+  savePickerCsvImport,
+  clearPickerCsvImport
+} from '../../lib/selector_history';
 import { fmtAmerican } from '../../lib/odds';
 import { getTodayIsoDate } from '../../lib/dates';
 
@@ -35,7 +58,22 @@ export const PickerHistoryPanel: React.FC<Props> = ({ sport, sportLabel }) => {
   const [sweepBusy, setSweepBusy] = useState<boolean>(false);
   const [lastSweep, setLastSweep] = useState<LastSweepMeta | null>(() => getLastSweepMeta());
 
+  const [source,setSource]=useState<false|'imported'>('imported');
+  const audit=getPickerImportAudit();
+  const [breakdown,groupBy]=useState('Forecast');
+  // Paste CSV Modal state
+  const [showPasteModal, setShowPasteModal] = useState<boolean>(false);
+  const [pasteText, setPasteText] = useState<string>('');
+  const [pasteError, setPasteError] = useState<string>('');
+  const [pasteSuccess, setPasteSuccess] = useState<string>('');
+  const [isApplying, setIsApplying] = useState<boolean>(false);
+
   const todayIso = useMemo(() => getTodayIsoDate(), []);
+
+  // Hydrate in-memory seed and custom CSV import on mount
+  useEffect(() => {
+    loadPickerSeedClient();
+  }, []);
 
   useEffect(() => {
     const onGraded = () => {
@@ -44,15 +82,17 @@ export const PickerHistoryPanel: React.FC<Props> = ({ sport, sportLabel }) => {
     };
     window.addEventListener('gatekeep_picker_graded', onGraded);
     window.addEventListener('gatekeep_odds_imported', onGraded);
+    window.addEventListener('gatekeep_picker_csv_updated', onGraded);
     return () => {
       window.removeEventListener('gatekeep_picker_graded', onGraded);
       window.removeEventListener('gatekeep_odds_imported', onGraded);
+      window.removeEventListener('gatekeep_picker_csv_updated', onGraded);
     };
   }, []);
 
   const allPlaysForMarkets = useMemo(() => {
-    return getPickerPlaysForInspection(sport, scope, todayIso, 'all', 'all', 'all', false);
-  }, [sport, scope, todayIso, refreshNonce]);
+    return getPickerPlaysForInspection(sport, scope, todayIso, 'all', 'all', 'all', false, undefined, source);
+  }, [sport, scope, todayIso, source, refreshNonce]);
 
   const availableMarkets = useMemo(() => {
     const map = new Map<string, { key: string; label: string; count: number }>();
@@ -67,14 +107,24 @@ export const PickerHistoryPanel: React.FC<Props> = ({ sport, sportLabel }) => {
   }, [allPlaysForMarkets]);
 
   const perf = useMemo(() => {
-    return getPickerPerformance(sport, scope, todayIso, marketFilter);
-  }, [sport, scope, todayIso, marketFilter, refreshNonce]);
+    return getPickerPerformance(sport, scope, todayIso, marketFilter, source);
+  }, [sport, scope, todayIso, marketFilter, source, refreshNonce]);
 
   const userSnapshots = useMemo(() => listUserPickerSnapshots(sport), [sport, refreshNonce]);
 
   const plays = useMemo(() => {
-    return getPickerPlaysForInspection(sport, scope, todayIso, bucketFilter, resultFilter, marketFilter, potdOnly, selectedSnapshotId === 'all' ? undefined : selectedSnapshotId);
-  }, [sport, scope, todayIso, bucketFilter, resultFilter, marketFilter, potdOnly, selectedSnapshotId, refreshNonce]);
+    return getPickerPlaysForInspection(
+      sport,
+      scope,
+      todayIso,
+      bucketFilter,
+      resultFilter,
+      marketFilter,
+      potdOnly,
+      selectedSnapshotId === 'all' ? undefined : selectedSnapshotId,
+      source
+    );
+  }, [sport, scope, todayIso, bucketFilter, resultFilter, marketFilter, potdOnly, selectedSnapshotId, source, refreshNonce]);
 
   const conflicts = useMemo(() => plays.filter(p => p.conflictFlag), [plays]);
 
@@ -94,6 +144,57 @@ export const PickerHistoryPanel: React.FC<Props> = ({ sport, sportLabel }) => {
       setRefreshNonce(n => n + 1);
     } finally {
       setSweepBusy(false);
+    }
+  };
+
+  const handleOpenPasteModal = () => {
+    try {
+      const existing = localStorage.getItem(PICKER_CSV_IMPORT_KEY) || '';
+      setPasteText(existing);
+    } catch {
+      setPasteText('');
+    }
+    setPasteError('');
+    setPasteSuccess('');
+    setShowPasteModal(true);
+  };
+
+  const handleApplyCsv = async () => {
+    setPasteError('');
+    setPasteSuccess('');
+    if (!pasteText.trim()) {
+      setPasteError('Please paste CSV rows before applying.');
+      return;
+    }
+    setIsApplying(true);
+    try {
+      const parsed = parsePickerCsv(pasteText);
+      if (parsed.length === 0) {
+        setPasteError('Could not parse any valid rows. Please check headers and data columns.');
+        return;
+      }
+      savePickerCsvImport(pasteText);
+      await loadPickerSeedClient({ force: true });
+      setPasteSuccess(`Successfully loaded ${parsed.length} row(s) directly into memory! Ledger & POTD stats updated.`);
+      setRefreshNonce(n => n + 1);
+    } catch (err: any) {
+      setPasteError(err?.message || 'Failed to apply CSV import.');
+    } finally {
+      setIsApplying(false);
+    }
+  };
+
+  const handleClearCsv = async () => {
+    setIsApplying(true);
+    try {
+      clearPickerCsvImport();
+      setPasteText('');
+      setPasteError('');
+      await loadPickerSeedClient({ force: true });
+      setPasteSuccess('Custom CSV cleared. Restored public/data/gatekeep_picker_seed_full_clean.csv seed.');
+      setRefreshNonce(n => n + 1);
+    } finally {
+      setIsApplying(false);
     }
   };
 
@@ -167,10 +268,57 @@ export const PickerHistoryPanel: React.FC<Props> = ({ sport, sportLabel }) => {
             <Download className="w-3.5 h-3.5 text-cyan-400" />
             <span>Full CSV</span>
           </button>
+          <button
+            onClick={handleOpenPasteModal}
+            className="px-2.5 py-1 rounded-lg bg-sky-950/70 hover:bg-sky-900 border border-sky-500/80 text-sky-300 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+            title="Paste custom CSV rows or export directly into memory and localStorage"
+          >
+            <Upload className="w-3.5 h-3.5 text-sky-400" />
+            <span>Paste CSV</span>
+          </button>
         </div>
       </div>
 
-      {sport === 'nhl' && scope === 'all' && (
+      <section className="text-xs text-slate-300 space-y-2">
+        <label>Picker history · <select className="bg-slate-900 text-cyan-200 p-2" value={source||'daily'} onChange={e=>{
+          setSource(e.target.value==='daily'?false:'imported');setMarketFilter('all');setSelectedSnapshotId('all');setViewMode('plays');
+        }}><option value="imported">Imported history (bundled + custom)</option><option value="daily">Original daily cards</option></select></label>
+        {source&&<p>All import files · {audit.input} rows read · {audit.duplicates} repeats ignored · {audit.conflicts.length} conflicting versions excluded</p>}
+        {source&&audit.conflicts.length>0&&<details><summary>Review excluded rows</summary><pre className="overflow-auto max-h-56">{JSON.stringify(audit.conflicts,null,2)}</pre></details>}
+        <p>Summary uses source, period and market. Snapshot, bucket and result filters apply to individual rows only. Game-by-game rollups are a separate archive. Existing header exports use their own scope.</p>
+        {viewMode==='plays'&&<button className="text-cyan-300" disabled={!plays.length} onClick={()=>{
+          const data=plays.map(p=>({...p,historySource:source|| (selectedSnapshotId==='all'?'daily':'snapshot')} as Record<string,unknown>));
+          const keys=Array.from(new Set(data.flatMap(p=>Object.keys(p))));
+          const cell=(v:unknown)=>{const x=v==null?'':typeof v==='object'?JSON.stringify(v):String(v);
+            return '"'+(typeof v==='string'&&/^\s*[=+@-]/.test(x)&&!Number.isFinite(Number(x))?"'":"")+x.replace(/"/g,'""')+'"';};
+          downloadPickerExport('picker_'+sport+'_'+(source||'original')+'_'+todayIso+'.csv',[keys.join(','),...data.map(p=>keys.map(k=>cell(p[k])).join(','))].join('\r\n'));
+        }}>Download filtered CSV ({plays.length})</button>}
+      </section>
+      {sport==='nhl'&&viewMode==='plays'&&(()=>{
+        const sample=plays.filter(p=>!p.conflictFlag);
+        const stats=scoreNhl(sample);
+        const fmt=(v:number|null,pct=false)=>v==null?'—':pct?(100*v).toFixed(2)+'%':v.toFixed(4);
+        const bins=new Map<string,typeof plays>();
+        for(const p of sample){
+          const k=breakdown==='Market'?p.market:breakdown==='Side'?p.side:breakdown==='Date'?p.date:breakdown==='Line'?p.market+' '+p.line:
+            breakdown==='Price'?p.odds==null?'Unknown':p.odds<-175?'Below -175':p.odds<-130?'-175 to -131':p.odds<0?'-130 to -100':'Plus odds':
+            breakdown==='Pool'?p.isEdge?'EDGE':p.isSafe?'SAFE':p.isAvoid?'AVOID':'Other':
+            p.prob==null?'Unknown':Math.min(95,Math.floor(p.prob*20)*5)+'–'+Math.min(100,Math.floor(p.prob*20)*5+5)+'%';
+          if(!bins.has(k))bins.set(k,[]);bins.get(k)!.push(p);
+        }
+        return <details className="rounded-xl bg-slate-900 p-3 text-xs text-slate-300">
+          <summary className="cursor-pointer text-cyan-200">NHL calibration · {stats.n} forecasts · Brier {fmt(stats.brier)} · paper ROI {fmt(stats.roi,true)}</summary>
+          <p className="py-2">Current filtered rows · {plays.length-sample.length} flagged conflicts excluded · {stats.decided} decisions · {stats.priced} priced. Hit rate and scores use half-line decisions with forecasts. ROI uses one unit per priced decision. Excludes pending, push and void results. Clear result filters before evaluating.</p>
+          <label>Group by <select className="bg-slate-800 p-1" value={breakdown} onChange={e=>groupBy(e.target.value)}>{['Forecast','Market','Side','Line','Price','Pool','Date'].map(x=><option key={x}>{x}</option>)}</select></label>
+          <div className="overflow-auto max-h-72"><table className="w-full text-left whitespace-nowrap"><thead><tr>{['Group','Scored','Observed','Forecast','Brier','Log loss','Priced','Paper ROI'].map(h=><th className="p-2" key={h}>{h}</th>)}</tr></thead>
+          <tbody>{[['Overall',sample] as const,...Array.from(bins).sort(([a],[b])=>a.localeCompare(b,undefined,{numeric:true}))].map(([k,v])=>{
+            const a=scoreNhl(v);return <tr key={k}>{[k,a.n,fmt(a.hit,true),fmt(a.mean,true),fmt(a.brier),fmt(a.loss),a.priced,fmt(a.roi,true)].map((x,i)=><td className="p-2" key={i}>{x}</td>)}</tr>
+          })}</tbody></table></div>
+          <p>Log loss clips · {stats.clips}. Lower scores are better. Matched BET99 pairs · {stats.pairs}. {stats.pairs?'Brier scores · model '+fmt(stats.model)+' · no-vig market '+fmt(stats.book)+' · 50/50 blend '+fmt(stats.blend):'No eligible paired quotes. Single-price imports cannot establish a no-vig benchmark.'}</p>
+          <p>Descriptive research only. Filtered and overlapping samples can bias results. No live settings change.</p>
+        </details>
+      })()}
+      {source && sport === 'nhl' && scope === 'all' && (
         <p className="text-xs text-amber-300">November NHL sample · 13 disputed shot counts affect 3 outcomes. 42 contracts repeat across Nov 8 and 9. Original grades are preserved. Check Review in Full CSV before calculating returns.</p>
       )}
       {/* Honest Sweep Status & Per-Date Diagnostics */}
@@ -215,12 +363,16 @@ export const PickerHistoryPanel: React.FC<Props> = ({ sport, sportLabel }) => {
       )}
 
       {/* Contract Conflict Warning Banner */}
+      <div className="text-xs font-mono text-slate-300" data-testid="history-02b">
+        Filtered records · {plays.length} total · {plays.filter(p=>p.result==='HIT'||p.result==='MISS').length} decided · {plays.filter(p=>p.result===null).length} pending · {plays.filter(p=>p.result==='PUSH').length} push · {plays.filter(p=>p.result==='VOID').length} void
+        <div>Imported pending rows stay as recorded. Live grading uses separate verified records.</div>
+      </div>
       {conflicts.length > 0 && (
-        <div className="p-3 rounded-xl bg-amber-950/80 border border-amber-500/80 text-amber-200 text-xs flex items-center justify-between font-mono animate-fadeIn">
+        <div className="p-3 rounded-xl bg-amber-950/80 border border-amber-500/80 text-amber-200 text-xs flex items-center justify-between font-mono animate-fadeIn gap-3">
           <div className="flex items-center gap-2 flex-wrap">
             <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
             <span>
-              <strong>⚠️ Contract Outcome Conflict ({conflicts.length} play{conflicts.length === 1 ? '' : 's'}):</strong> Box score actual contradicts recorded result (e.g. Bourque UNDER 0.5 with actual 0 recorded as LOST). Flagged for review; not silently rewritten.
+              <strong>⚠️ Contract Outcome Conflict ({conflicts.length} play{conflicts.length === 1 ? '' : 's'}):</strong> The supplied stat differs from the recorded result. Review the original record. Totals retain the recorded outcome.
             </span>
           </div>
         </div>
@@ -337,13 +489,13 @@ export const PickerHistoryPanel: React.FC<Props> = ({ sport, sportLabel }) => {
 
         {viewMode === 'plays' && (
           <div className="flex items-center gap-2 flex-wrap">
-            {userSnapshots.length > 0 && (
+            {!source && userSnapshots.length > 0 && (
               <select
                 value={selectedSnapshotId}
                 onChange={e => setSelectedSnapshotId(e.target.value)}
                 className="bg-[#182232] text-cyan-300 font-mono text-[11px] border border-[#222d3e] rounded-lg px-2 py-1 outline-none cursor-pointer"
               >
-                <option value="all">Daily Cards & Snapshots (All)</option>
+                <option value="all">Original daily cards</option>
                 {userSnapshots.map(s => (
                   <option key={s.snapshotId} value={s.snapshotId}>
                     {s.slateDate} {s.bucket.toUpperCase()}{s.view === 'focused' ? ' Focused' : ''} ({s.lockTimeFormatted || s.snapshotId.slice(-6)})
@@ -434,6 +586,8 @@ export const PickerHistoryPanel: React.FC<Props> = ({ sport, sportLabel }) => {
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#182232] text-sky-300">{p.marketLabel || p.market}</span>
                   {p.isEdge && <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-700">EDGE</span>}
                   {!p.isEdge && p.isSafe && <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-cyan-950 text-cyan-300 border border-cyan-700">SAFE</span>}
+                  {p.reportingBucket==='UNCLASSIFIED' && <span className="text-amber-300 text-xs">UNCLASSIFIED</span>}
+                  {p.originalBucket?.trim().toUpperCase()==='EDGE+SAFE' && <span className="text-slate-300 text-xs">Legacy EDGE+SAFE</span>}
                   {p.isAvoid && <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-950 text-rose-300 border border-rose-700">AVOID</span>}
                   {(p.formL5Pct != null || p.formL10Pct != null) && (
                     <span
@@ -451,6 +605,7 @@ export const PickerHistoryPanel: React.FC<Props> = ({ sport, sportLabel }) => {
                       <AlertCircle className="w-3 h-3 text-amber-400" /> Conflict Flagged
                     </span>
                   )}
+                  {p.conflictFlag && <span className="text-xs text-amber-200">{p.conflictReason}</span>}
                 </div>
 
                 <div className="flex items-center gap-2.5 shrink-0 flex-wrap justify-end">
@@ -510,9 +665,107 @@ export const PickerHistoryPanel: React.FC<Props> = ({ sport, sportLabel }) => {
           })}
           {plays.length > 150 && (
             <div className="text-center text-[11px] text-[#8b97ac] py-2">
-              Showing first 150 of {plays.length} plays (use Market/Bucket/Result filters or export Full CSV).
+              Showing first 150 of {plays.length} plays (use Market/Bucket/Result filters or Download filtered CSV).
             </div>
           )}
+        </div>
+      )}
+
+      {/* Paste CSV Modal */}
+      {showPasteModal && (
+        <div
+          className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4"
+          onClick={e => {
+            if (e.target === e.currentTarget) setShowPasteModal(false);
+          }}
+        >
+          <div className="bg-[#121824] border border-[#222d3e] rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden font-mono">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between p-4 border-b border-[#222d3e] bg-[#0b0f14]">
+              <div className="flex items-center gap-2">
+                <FileText className="w-5 h-5 text-sky-400" />
+                <h3 className="text-sm font-bold text-white uppercase tracking-wide">
+                  Paste Picker Graded History CSV
+                </h3>
+              </div>
+              <button
+                onClick={() => setShowPasteModal(false)}
+                className="p-1 rounded-lg text-[#8b97ac] hover:text-white hover:bg-[#182232] cursor-pointer"
+                title="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-4 space-y-3 overflow-y-auto flex-1 text-xs">
+              <div className="p-3 rounded-xl bg-[#0b0f14] border border-[#222d3e] text-[#8b97ac] space-y-1.5 font-sans">
+                <p className="text-white font-medium">
+                  Loads graded history CSV rows directly into memory and saves to <code className="text-sky-300 font-mono">localStorage['gatekeep_picker_csv_import_v1']</code>.
+                </p>
+                <p>
+                  Bypasses storage size limits and instantly powers <strong>Play-by-Play</strong>, <strong>Game Rollups</strong>, and <strong>POTD / Bucket stats</strong>.
+                </p>
+                <div className="text-[10.5px] text-slate-400 font-mono bg-[#182232] p-2 rounded border border-[#222d3e] break-all select-all">
+                  Date,Sport,Matchup,Player,Team,Opponent,Market,Side,Line,Odds,Model_Win_Prob,Model_Mu,Edge_pp,Buckets,Result,Actual_Stat,Is_POTD
+                </div>
+              </div>
+
+              {pasteError && (
+                <div className="p-3 rounded-xl bg-rose-950/80 border border-rose-500 text-rose-200 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                  <span>{pasteError}</span>
+                </div>
+              )}
+
+              {pasteSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-950/80 border border-emerald-500 text-emerald-200 text-xs flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                  <span>{pasteSuccess}</span>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                  CSV Content
+                </label>
+                <textarea
+                  value={pasteText}
+                  onChange={e => setPasteText(e.target.value)}
+                  placeholder="Date,Sport,Matchup,Player,Team,Opponent,Market,Side,Line,Odds,Model_Win_Prob,Model_Mu,Edge_pp,Buckets,Result,Actual_Stat,Is_POTD&#10;2026-12-16,NHL,NYR vs PHI,Mika Zibanejad,NYR,PHI,Points,OVER,0.5,-155,69.8%,1.21,13.0,EDGE,WON,1,POTD"
+                  className="w-full h-48 bg-[#0b0f14] text-slate-200 font-mono text-[11px] p-3 rounded-xl border border-[#222d3e] focus:border-sky-500 outline-none resize-none leading-relaxed"
+                />
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 border-t border-[#222d3e] bg-[#0b0f14] flex items-center justify-between gap-2">
+              <button
+                onClick={handleClearCsv}
+                disabled={isApplying}
+                className="px-3 py-1.5 rounded-lg border border-[#222d3e] bg-[#182232] hover:bg-rose-950/50 hover:border-rose-800 text-slate-300 hover:text-rose-300 text-xs flex items-center gap-1.5 cursor-pointer transition disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Clear CSV</span>
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setShowPasteModal(false)}
+                  className="px-3 py-1.5 rounded-lg border border-[#222d3e] bg-[#182232] hover:bg-[#202d42] text-slate-300 text-xs cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  onClick={handleApplyCsv}
+                  disabled={isApplying}
+                  className="px-4 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer transition shadow-lg shadow-sky-500/20 disabled:opacity-50"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{isApplying ? 'Applying…' : 'Apply CSV'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

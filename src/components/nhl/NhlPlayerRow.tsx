@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { NhlSkaterProjection, NhlMarket, NhlOddsEntry, NhlSettings } from '../../types/nhl';
 import { evalNhlRow, marketOf } from '../../lib/nhl_board';
-import { parseAmericanOdds } from '../../model/nhl_engine';
+import { manualPriceInput } from '../../lib/nhl_evidence';
 import { NhlPlayerDrawer } from './NhlPlayerDrawer';
 import { ChevronDown, ChevronUp, Crown } from 'lucide-react';
 import { MarketVarianceInfo, getNhlMarketVariance } from '../../lib/market_variance';
@@ -148,8 +148,21 @@ export const NhlPlayerRow: React.FC<Props> = ({
                   type="text"
                   placeholder={side === 'over' ? '-115' : '-105'}
                   defaultValue={fmt(side === 'over' ? entry?.over : entry?.under)}
-                  key={`${projection.playerId}-${line}-${side}-${fmt(side === 'over' ? entry?.over : entry?.under)}`}
-                  onBlur={e => onOddsChange(market, projection.playerId, line, side, parseAmericanOdds(e.target.value))}
+                  key={`${projection.gameId}-${market}-${projection.playerId}-${line}-${side}-${fmt(side === 'over' ? entry?.over : entry?.under)}`}
+                  onChange={e=>{e.currentTarget.dataset.edited='yes';e.currentTarget.setCustomValidity('')}}
+                  onBlur={e=>{
+                    const field=e.currentTarget;
+                    if(!field.dataset.edited)return;
+                    delete field.dataset.edited;
+                    const price=manualPriceInput(field.value);
+                    if(price===undefined){
+                      field.value=field.defaultValue;
+                      field.setCustomValidity('Enter whole American odds of +100 or higher, or −100 or lower. Previous price retained.');
+                      field.reportValidity();field.setCustomValidity('');return;
+                    }
+                    field.value=fmt(price);
+                    onOddsChange(market,projection.playerId,line,side,price);
+                  }}
                   onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
                   className="w-16 bg-[#0b0f14] border border-[#222d3e] rounded px-2 py-1 text-xs font-mono text-center text-white outline-none focus:border-cyan-400"
                 />
@@ -157,12 +170,12 @@ export const NhlPlayerRow: React.FC<Props> = ({
             ))}
             <div className="text-right font-mono text-xs min-w-[70px]">
               <span className="text-[10px] text-[#8b97ac] block">Edge / EV</span>
-              <span className={`block ${getEdgeColorClass(d.edge, d.hasMarket)}`}>
+              <span className={d.ev!=null&&d.ev<0?'block text-red-300':d.tag==='PASS'||entry?.book!=='bet99'?'block text-slate-400':'block '+getEdgeColorClass(d.edge,d.hasMarket)}>
                 {d.hasMarket ? `${d.edge >= 0 ? '+' : ''}${d.edge.toFixed(1)}pp` : 'no price'}
               </span>
               {d.ev !== null && <span className="block text-[10px] text-[#8b97ac]">EV {(d.ev * 100).toFixed(1)}%</span>}
             </div>
-            <span className={`text-[11px] font-mono px-2.5 py-0.5 rounded ${badge}`}>{d.tag}</span>
+            <span className={`text-[11px] font-mono px-2.5 py-0.5 rounded ${badge}`}>{d.tag==='PASS'?'PASS · '+(projection.availability!=='ACTIVE'?projection.availability||'UNKNOWN':entry?.book!=='bet99'?'Check price':d.reason||'Outside filters'):d.tag}</span>
             {onLogBet && (
               <button
                 type="button"

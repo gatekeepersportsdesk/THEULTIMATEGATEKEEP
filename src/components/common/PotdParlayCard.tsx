@@ -112,7 +112,15 @@ export const PotdParlayCard: React.FC<PotdParlayCardProps> = ({
     })));
   }, [activeTicket]);
 
-  const priceText = quoted.fp === activeFp && Date.now()-quoted.time<3600000 ? quoted.value : '';
+  const quoteKey=JSON.stringify([activeDate,activeFp,marketFilter,boardView,prefs.legsCount,prefs.poolChoice,prefs.gameChoice,
+    activeTicket?.legs.map(l=>[l.gameId,l.playerId,l.market,l.line,l.side,l.overOdds,l.underOdds])]);
+  useEffect(()=>{setQuoted({fp:'',value:'',time:0})},[quoteKey]);
+  useEffect(()=>{
+    if(!quoted.time)return;
+    const timer=setTimeout(()=>setQuoted({fp:'',value:'',time:0}),Math.max(0,quoted.time+3600000-Date.now()));
+    return ()=>clearTimeout(timer);
+  },[quoted.time]);
+  const priceText = quoted.fp === quoteKey && Date.now()>=quoted.time && Date.now()-quoted.time<3600000 ? quoted.value : '';
   const bookQuote = /^[+-]?\d+$/.test(priceText) && Math.abs(Number(priceText))>=100 && Number.isSafeInteger(Number(priceText)) ? Number(priceText) : null;
   const isAlreadyLocked = useMemo(() => {
     if (!activeFp) return false;
@@ -126,7 +134,7 @@ export const PotdParlayCard: React.FC<PotdParlayCardProps> = ({
 
   const handleLockTicket = (ticketToLock: typeof activeTicket, explanationText: string, legsCountToLock: number) => {
     if (!ticketToLock) return;
-    if(bookQuote!==null && Date.now()-quoted.time>=3600000){
+    if(bookQuote!==null && (Date.now()<quoted.time||Date.now()-quoted.time>=3600000)){
       setQuoted({fp:'',value:'',time:0});setLockToast({message:'Confirm a current combined price.',isError:true});return;
     }
 
@@ -229,7 +237,7 @@ export const PotdParlayCard: React.FC<PotdParlayCardProps> = ({
       odds: (l.side === 'OVER' ? l.overOdds : l.underOdds) ?? l.odds ?? undefined
     }));
 
-    const combinedOdds = parlayTicket===activeTicket && bookQuote != null ? bookQuote :
+    const combinedOdds = parlayTicket===activeTicket && bookQuote != null && Date.now()>=quoted.time && Date.now()-quoted.time<3600000 ? bookQuote :
       Number(window.prompt('Enter the actual BET99 combined American odds (e.g. +220)'));
     if (!Number.isSafeInteger(combinedOdds) || Math.abs(combinedOdds)<100) return;
     const parlayDraft = createParlayBet({
@@ -380,7 +388,7 @@ export const PotdParlayCard: React.FC<PotdParlayCardProps> = ({
             <span className={mainEligible?'text-emerald-300':'text-amber-300'}>{mainEligible?'Positive estimated ticket EV':!cross?'Research only · shared game effects remain unverified':hasPush?'Research only · reduced-ticket payout requires book rules':bookQuote==null?'Research only · enter the combined quote to evaluate':'Research only · ticket EV is not positive'}</span>
             {reducedOdds!=null&&<span>Push with no losses (including all pushes) {(100*reducedOdds).toFixed(1)}% · at least one loss {(100*(1-activeJointProb-reducedOdds)).toFixed(1)}%</span>}
             <label>BET99 combined odds <input className="w-24 px-2 py-1 rounded bg-slate-800 text-white" value={priceText}
-              placeholder="+220" onChange={e=>setQuoted({fp:activeFp,value:e.target.value.trim(),time:Date.now()})}/></label>
+              placeholder="+220" onChange={e=>setQuoted({fp:quoteKey,value:e.target.value.trim(),time:Date.now()})}/></label>
             {bookQuote!==null && <span>Return on $0.25 if all win ${(.25*americanToDecimal(bookQuote)).toFixed(2)}
               {activeTicket.legs.some(l=>Number.isInteger(l.line)) ? ' · push-adjusted ticket EV unavailable' :
                 ' · Estimated EV '+((activeJointProb*americanToDecimal(bookQuote)-1)*100).toFixed(1)+'%'}</span>}

@@ -9,7 +9,7 @@ interface Props {
   /** builds the plan against this sport's board (player matching, key format, model for EV) */
   buildPlan: (posted: PostedLine[], book: string) => Plan;
   /** writes the plan into the board's odds; `replace` clears this sport's odds first (only after the user confirmed) */
-  onApply: (plan: Plan, replace: boolean) => string;
+  onApply: (plan: Plan, replace: boolean, raw:string, errors:string[]) => string;
   existing: number;
 }
 const KEY = (s: string) => `gatekeep_posted_odds_v1_${s}`;
@@ -20,9 +20,9 @@ export const OddsImportPanel: React.FC<Props> = ({ sport, label, date, buildPlan
   const [parsed, setParsed] = useState<ParsedPosted | null>(null);
   const [book, setBook] = useState('best');
   const [replace, setReplace] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(sport==='nhl');
   const [msg, setMsg] = useState('');
-  const [meta, setMeta] = useState<{ at: number; rows: number; books: Record<string, number> } | null>(() => { try { return JSON.parse(localStorage.getItem(KEY(sport)) || 'null'); } catch { return null; } });
+  const [meta, setMeta] = useState<{ at: number; rows: number; books: Record<string, number> } | null>(() => { try { const previous=JSON.parse(localStorage.getItem(KEY(sport)) || 'null'); return sport==='nhl'&&previous?.date!==date?null:previous; } catch { return null; } });
   const fileRef = useRef<HTMLInputElement>(null);
   const plan = parsed && parsed.lines.length ? buildPlan(parsed.lines, book) : null;
   useEffect(() => { setMsg(''); }, [text, book]);
@@ -33,7 +33,11 @@ export const OddsImportPanel: React.FC<Props> = ({ sport, label, date, buildPlan
   const apply = () => {
     if (!plan || !plan.matched) return;
     const targetDate = date || new Date().toISOString().slice(0, 10);
-    const r = onApply(plan, replace);
+    if(sport==='nhl'&&replace&&(parsed?.errors.length||parsed?.otherSport||plan.unmatched.length)){
+      setMsg('No changes. Resolve all rejected rows or turn off replacement.');return;
+    }
+    const r = onApply(plan, replace,text,parsed?.errors??[]);
+    if(sport==='nhl'&&r.startsWith('No changes')){setMsg(r);return;}
     const at = Date.now();
     const m = { at, rows: plan.matched, books: plan.byBook, date: targetDate };
     setMeta(m);
@@ -58,23 +62,27 @@ export const OddsImportPanel: React.FC<Props> = ({ sport, label, date, buildPlan
       </button>
       {open && (
         <div className="p-3 pt-0 space-y-2">
-          <p className="text-[11px] text-[#8b97ac]">{sport==='nhl'?'Use the dated BET99 template above. Each row requires exact identity fields and asOf with a time zone.':'Paste JSON or CSV with book, player, market, line and prices.'}</p>
+          <p className="text-[11px] text-[#8b97ac]">{sport==='nhl'?'BET99 · Load JSON or CSV. JSON accepts an array or an object with a lines, props, rows or data array. Use the template above. Every row needs an actual quote time with a time zone.':'Paste JSON or CSV with book, player, market, line and prices.'}</p>
           <textarea value={text} onChange={e => { setText(e.target.value); parse(e.target.value); }} rows={5} placeholder={sport==='nhl'?'date,team,opponent,gameId,playerId,player,market,line,over,under,book,asOf':'book,player,market,line,over,under\nbet365,Jamal Murray,Points,22.5,-105,-125\nbet365,Jamal Murray,Points,24.5,+150,-185'}
             className="w-full bg-[#0b0f14] border border-[#222d3e] rounded-lg p-2 text-xs font-mono text-white outline-none focus:border-cyan-400" />
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#8b97ac]">
             <input ref={fileRef} type="file" accept=".json,.csv,.txt" className="hidden" onChange={async e => { const f = e.target.files?.[0]; if (f) { const t = await f.text(); setText(t); parse(t); } e.target.value = ''; }} />
             <button onClick={() => fileRef.current?.click()} className="px-2 py-1 rounded border border-[#222d3e] hover:text-white cursor-pointer">Load odds file…</button>
             <span>use:</span>
-            <button onClick={() => setBook('best')} className={chip(book === 'best')}>best of all books</button>
-            {books.map(b => <button key={b} onClick={() => setBook(b)} className={chip(book === b)}>{b} only</button>)}
+            <button onClick={() => setBook('best')} className={chip(book === 'best')}>{sport==='nhl'?'BET99 only':'best of all books'}</button>
+            {sport!=='nhl'&&books.map(b => <button key={b} onClick={() => setBook(b)} className={chip(book === b)}>{b} only</button>)}
             <label className="flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={replace} onChange={e => setReplace(e.target.checked)} className="accent-cyan-400" />replace existing odds</label>
             <button onClick={apply} disabled={!plan || !plan.matched} className="px-3 py-1 rounded bg-emerald-900/60 text-emerald-200 border border-emerald-500/40 disabled:opacity-40 cursor-pointer">Apply to board{plan ? ` (${plan.matched})` : ''}</button>
           </div>
           {parsed && (
             <div className="text-[11px] font-mono text-[#8b97ac] space-y-0.5">
               <div>{parsed.lines.length} readable line(s){Object.keys(perBook).length ? ` — ${Object.entries(perBook).map(([b, n]) => `${b}: ${n}`).join(' · ')}` : ''}{parsed.otherSport ? ` · ${parsed.otherSport} row(s) for another sport ignored` : ''}</div>
-              {plan && <div>{plan.matched} matched to players on today's board{plan.unmatched.length ? `; ${plan.unmatched.length} not found: ${plan.unmatched.slice(0, 6).join(', ')}${plan.unmatched.length > 6 ? '…' : ''}` : ''}</div>}
-              {parsed.errors.length > 0 && <details className="text-amber-300"><summary className="cursor-pointer">{parsed.errors.length} row(s) rejected</summary><ul className="list-disc pl-5">{parsed.errors.slice(0, 40).map((e, i) => <li key={i}>{e}</li>)}</ul></details>}
+              {plan && <div>{plan.matched} matched · {plan.unmatched.length} unmatched items</div>}
+              {!!plan?.unmatched.length&&<details open className="text-amber-200">
+                <summary>Check unmatched lines</summary>
+                <ul className="max-h-40 overflow-auto">{plan.unmatched.map((v,i)=><li key={i}>{v}</li>)}</ul>
+              </details>}
+              {parsed.errors.length > 0 && <details open className="text-amber-300"><summary className="cursor-pointer">{parsed.errors.length} row(s) rejected</summary><ul className="list-disc pl-5 max-h-40 overflow-auto">{parsed.errors.map((e, i) => <li key={i}>{e}</li>)}</ul></details>}
               {parsed.lines.length === 0 && parsed.errors.length > 0 && <div className="text-rose-300">Nothing imported; existing odds are untouched.</div>}
             </div>
           )}

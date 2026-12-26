@@ -66,6 +66,8 @@ export {
 };
 
 export interface GradedPickerPlay {
+  originalBucket?: string;
+  reportingBucket?: 'EDGE' | 'SAFE' | 'AVOID' | 'UNCLASSIFIED';
   id: string | number;
   player: string;
   team: string;
@@ -190,6 +192,9 @@ const PICKER_PREFIX = 'gatekeep_picker_snap_v1_';
 const INDEX_PREFIX = 'gatekeep_picker_dates_v1_';
 const SEED_DONE_KEY = 'gatekeep_picker_seed_hydrated_v1';
 const SEED_GBG_KEY = 'gatekeep_picker_seed_gbg_v1';
+
+const inMemorySeededSnapshots = new Map<string, DailyPickerSnapshot>();
+const inMemorySeededDates: Record<string, string[]> = { nhl: [], nba: [] };
 
 export function normalizePlayerName(name: string): string {
   return (name || '')
@@ -416,6 +421,7 @@ export function classifyPickerBucket(
 
 /** Normalize a snapshot play in-place/copy so Edge & Safe are strictly mutually exclusive. */
 function ensureExclusivePlay(p: GradedPickerPlay): GradedPickerPlay {
+  if (p.reportingBucket) return {...p, isEdge:p.reportingBucket==='EDGE', isSafe:p.reportingBucket==='SAFE', isAvoid:p.reportingBucket==='AVOID'};
   if (p.isEdge && p.isSafe) {
     return { ...p, isSafe: false, isAvoid: false };
   }
@@ -471,6 +477,11 @@ export function getStoredDates(sport: string): string[] {
       if (k?.startsWith(prefix) && /^\d{4}-\d{2}-\d{2}$/.test(k.slice(prefix.length))) dates.add(k.slice(prefix.length));
     }
   } catch { /* storage unavailable */ }
+  const inMem = inMemorySeededDates[sport.toLowerCase()] || [];
+  for (const d of inMem) dates.add(d);
+  for (const [k, snap] of inMemorySeededSnapshots.entries()) {
+    if (k.startsWith(`${sport.toLowerCase()}_`)) dates.add(snap.date);
+  }
   return [...dates].sort();
 }
 
@@ -489,6 +500,10 @@ export function clearDailyPickerSnapshot(sport: string, date: string): void {
       localStorage.removeItem(`${PICKER_PREFIX}${sport}_${date}`);
     }
     memoryStore.delete(`${PICKER_PREFIX}${sport}_${date}`);
+    inMemorySeededSnapshots.delete(`${sport.toLowerCase()}_${date}`);
+    if (inMemorySeededDates[sport.toLowerCase()]) {
+      inMemorySeededDates[sport.toLowerCase()] = inMemorySeededDates[sport.toLowerCase()].filter(d => d !== date);
+    }
   } catch { /* ignore */ }
 }
 
@@ -550,18 +565,22 @@ export function getDailyPickerSnapshot(sport: string, date: string): DailyPicker
       if (sport === 'nfl' && parsed?.seeded) {
         return null;
       }
-      if (parsed && Array.isArray(parsed.plays)) {
-        const lockFormatted = parsed.lockedAtFormatted || (parsed.lockedAt ? formatLockTime(parsed.lockedAt) : (parsed.timestamp ? formatLockTime(parsed.timestamp) : undefined));
-        const originalPlays = parsed.originalPlays && Array.isArray(parsed.originalPlays) ? parsed.originalPlays : parsed.plays;
+      // If it's seeded, check if inMemorySeededSnapshots has a richer or updated in-memory version
+      const inMem = inMemorySeededSnapshots.get(`${sport.toLowerCase()}_${date}`);
+      const source = (parsed.seeded && inMem) ? inMem : parsed;
+
+      if (source && Array.isArray(source.plays)) {
+        const lockFormatted = source.lockedAtFormatted || (source.lockedAt ? formatLockTime(source.lockedAt) : (source.timestamp ? formatLockTime(source.timestamp) : undefined));
+        const originalPlays = source.originalPlays && Array.isArray(source.originalPlays) ? source.originalPlays : source.plays;
         return {
-          ...parsed,
-          isLocked: parsed.isLocked !== false,
-          lockedAt: parsed.lockedAt || parsed.timestamp,
+          ...source,
+          isLocked: source.isLocked !== false,
+          lockedAt: source.lockedAt || source.timestamp,
           lockedAtFormatted: lockFormatted,
           originalPlays,
-          originalLockedAt: parsed.originalLockedAt || parsed.lockedAt || parsed.timestamp,
-          originalLockedAtFormatted: parsed.originalLockedAtFormatted || lockFormatted,
-          plays: parsed.plays.map(rawP => {
+          originalLockedAt: source.originalLockedAt || source.lockedAt || source.timestamp,
+          originalLockedAtFormatted: source.originalLockedAtFormatted || lockFormatted,
+          plays: source.plays.map(rawP => {
             const p = ensureExclusivePlay(rawP);
             if (sport !== 'nfl') return p;
             const oppClean = isSyntheticWeekCodeMatchup(p.opp) ? 'TBD' : (p.opp || 'TBD');
@@ -578,6 +597,24 @@ export function getDailyPickerSnapshot(sport: string, date: string): DailyPicker
       return parsed;
     }
   } catch { /* ignore */ }
+
+  const inMem = inMemorySeededSnapshots.get(`${sport.toLowerCase()}_${date}`);
+  if (inMem) {
+    if (sport === 'nfl' && inMem.seeded) return null;
+    const lockFormatted = inMem.lockedAtFormatted || (inMem.lockedAt ? formatLockTime(inMem.lockedAt) : (inMem.timestamp ? formatLockTime(inMem.timestamp) : undefined));
+    const originalPlays = inMem.originalPlays && Array.isArray(inMem.originalPlays) ? inMem.originalPlays : inMem.plays;
+    return {
+      ...inMem,
+      isLocked: inMem.isLocked !== false,
+      lockedAt: inMem.lockedAt || inMem.timestamp,
+      lockedAtFormatted: lockFormatted,
+      originalPlays,
+      originalLockedAt: inMem.originalLockedAt || inMem.lockedAt || inMem.timestamp,
+      originalLockedAtFormatted: inMem.originalLockedAtFormatted || lockFormatted,
+      plays: inMem.plays.map(rawP => ensureExclusivePlay(rawP))
+    };
+  }
+
   return null;
 }
 
@@ -927,18 +964,48 @@ export function getSeededGameByGameRollups(sport?: string): SeededGameRollup[] {
  * - Classifies exclusively: EDGE > SAFE > AVOID.
  * - Marks single best-EV priced play per `(sport, date)` as `isPotd: true` so History displays POTD crowns.
  */
+type ImportRow=Record<string,string>;
+let audit={duplicates:0, conflicts:[] as ImportRow[], input:0};
+export const getPickerImportAudit=()=>audit;
+let seedGeneration=0;
+export function mergePickerImports(input:ImportRow[]){
+ const groups=new Map<string,Map<string,ImportRow>>();
+ let duplicates=0;
+ for(const r of input){
+   const norm=(x:string)=>String(x??'').trim().toUpperCase();
+   const num=(x:string)=>norm(x)&&Number.isFinite(Number(x))?String(Number(x)):norm(x);
+   const market=norm(r.Market).replace(/^(SHOTS ON GOAL|SHOTS)$/,'SOG').replace(/^PTS$/,'POINTS');
+   const key=JSON.stringify([r.Date,r.Sport,r.Player,r.Team,r.Opponent,market,r.Side,num(r.Line),num(r.Odds),
+    ...Object.keys(r).filter(k=>/^(snapshot_?id|player_?id|game_?id|leg_?id|sportsbook|book|quote_?time|timestamp)$/i.test(k)).sort().map(k=>r[k]).filter(Boolean)].map(norm));
+   const signature=JSON.stringify(Object.keys(r).sort().filter(k=>norm(r[k])).map(k=>[k,k==='Market'?market:['Line','Odds'].includes(k)?num(r[k]):norm(r[k])]));
+   const group=groups.get(key)??new Map<string,ImportRow>();
+   if(group.has(signature))duplicates++;
+   else group.set(signature,r);
+   groups.set(key,group);
+ }
+ const rows:ImportRow[]=[], conflicts:ImportRow[]=[];
+ for(const group of groups.values())(group.size===1?rows:conflicts).push(...group.values());
+ return {rows,summary:{duplicates,conflicts,input:input.length}};
+}
 export function seedPickerHistoryFromCsv(
   fullCsv: string,
   gbgCsv?: string,
-  options?: { force?: boolean }
+  options?: { force?: boolean; inMemoryOnly?: boolean; extraCsv?:string; reload?:boolean }
 ): { importedDates: number; importedPlays: number; skippedDates: number } {
   if (gbgCsv) {
     const rollups = parseSeedGameByGameCsv(gbgCsv);
     seededGbgCache = rollups;
-    setItem(SEED_GBG_KEY, JSON.stringify(rollups));
+    try { setItem(SEED_GBG_KEY, JSON.stringify(rollups)); } catch { /* ignore */ }
   }
 
-  const rows = parseCsvRows(fullCsv);
+  const input=[...parseCsvRows(fullCsv),...(options?.extraCsv?parseCsvRows(options.extraCsv):[])];
+  const {rows,summary}=mergePickerImports(input);
+  if(options?.reload && options.inMemoryOnly){
+    if(!input.length)return { importedDates:0, importedPlays:0, skippedDates:0 };
+    inMemorySeededSnapshots.clear();
+    for(const k of Object.keys(inMemorySeededDates))inMemorySeededDates[k]=[];
+  }
+  audit=summary;
   if (rows.length === 0) return { importedDates: 0, importedPlays: 0, skippedDates: 0 };
 
   // Group decided NHL & NBA rows by `${sport}_${date}`
@@ -954,7 +1021,11 @@ export function seedPickerHistoryFromCsv(
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
 
     const result = parseSeedResult(r.Result);
-    if (result === null) continue; // Only seed decided rows
+    // Keep explicit pending records, never turn an unknown status into a decision.
+    if (result === null && String(r.Result ?? '').trim().toUpperCase() !== 'PENDING') {
+      console.warn('Unrecognized picker result at data row',rowIdx);
+      continue;
+    }
 
     const rawOdds = (r.Odds || '').trim().replace(/^\+/, '');
     const parsedOdds = rawOdds ? Number(rawOdds) : NaN;
@@ -968,27 +1039,27 @@ export function seedPickerHistoryFromCsv(
     const line = Number.isFinite(lineVal) ? lineVal : 0.5;
     const actVal = parseFloat(r.Actual_Stat);
     const actual = Number.isFinite(actVal) ? actVal : null;
-    const rawBuckets = (r.Buckets || '').toUpperCase();
-    const hasOdds = odds != null;
-
-    // Enforce exclusive bucket assignment (Edge > Safe > Avoid)
-    let isEdge = false;
-    let isSafe = false;
-    let isAvoid = false;
-    const validEdge = Number.isFinite(edge) && Math.abs(edge) <= 50;
-    if (hasOdds && validEdge && (rawBuckets.includes('EDGE') || (edge > 0 && prob >= 0.55))) {
-      isEdge = true;
-    } else if (hasOdds && validEdge && (rawBuckets.includes('SAFE') || prob >= 0.58)) {
-      isSafe = true;
-    } else {
-      isAvoid = true;
-    }
+    const originalBucket = String(r.Buckets ?? r.Bucket ?? '');
+    const label = originalBucket.trim().toUpperCase();
+    const reportingBucket: NonNullable<GradedPickerPlay['reportingBucket']> =
+      label === 'EDGE+SAFE' ? 'EDGE' :
+      label === 'EDGE' || label === 'SAFE' || label === 'AVOID' ? label : 'UNCLASSIFIED';
+    const isEdge = reportingBucket === 'EDGE';
+    const isSafe = reportingBucket === 'SAFE';
+    const isAvoid = reportingBucket === 'AVOID';
 
     const mktNorm = normalizeMarketKey(r.Market);
     const sideUpper = ((r.Side || 'OVER').toUpperCase() === 'UNDER' ? 'UNDER' : 'OVER') as 'OVER' | 'UNDER';
     const player = (r.Player || '').trim();
     const team = (r.Team || '').trim();
     const opp = (r.Opponent || '').trim();
+
+    // Check if CSV explicitly marks Is_POTD
+    const isPotdRaw = (r.Is_POTD || r.is_potd || r.isPotd || '').toString().trim().toUpperCase();
+    const csvPotd = isPotdRaw === 'POTD' || isPotdRaw === 'TRUE' || isPotdRaw === '1' || isPotdRaw === 'YES' || isPotdRaw === 'Y';
+
+    // Retain the recorded outcome, even when a supplied stat disagrees.
+    const finalResult = result;
 
     const play: GradedPickerPlay = {
       id: `seed:${sport}:${date}:${rowIdx}:${normalizePlayerName(player)}:${mktNorm}`,
@@ -1007,8 +1078,9 @@ export function seedPickerHistoryFromCsv(
       isEdge,
       isSafe,
       isAvoid,
-      isPotd: false,
-      result,
+      originalBucket, reportingBucket,
+      isPotd: csvPotd,
+      result: finalResult,
       actual
     };
 
@@ -1023,23 +1095,7 @@ export function seedPickerHistoryFromCsv(
   let skippedDates = 0;
 
   for (const { sport, date, plays } of byBucketKey.values()) {
-    // Select single highest-EV priced non-avoid play on that date for POTD crown
-    let bestEv = 0;
-    let bestIdx = -1;
-    for (let i = 0; i < plays.length; i++) {
-      const p = plays[i];
-      if (p.odds == null || p.isAvoid) continue;
-      if (Math.abs(p.edge) > 50) continue;
-      const ev = p.prob * americanToDecimal(p.odds) - 1;
-      if (ev > bestEv) {
-        bestEv = ev;
-        bestIdx = i;
-      }
-    }
-    if (bestIdx >= 0) {
-      plays[bestIdx].isPotd = true;
-    }
-
+    // Historical POTD requires explicit evidence.
     const existing = getDailyPickerSnapshot(sport, date);
     if (existing && existing.plays.length > 0 && !options?.force) {
       skippedDates++;
@@ -1055,18 +1111,29 @@ export function seedPickerHistoryFromCsv(
       plays
     };
 
-    saveDailyPickerSnapshot(snap);
-    const dates = getStoredDates(sport);
-    if (!dates.includes(date)) {
-      dates.push(date);
-      saveStoredDates(sport, dates);
+    // Store in-memory
+    inMemorySeededSnapshots.set(`${sport}_${date}`, snap);
+    if (!inMemorySeededDates[sport]) inMemorySeededDates[sport] = [];
+    if (!inMemorySeededDates[sport].includes(date)) inMemorySeededDates[sport].push(date);
+
+    // If not inMemoryOnly, optionally try to persist to localStorage (ignoring storage quota limits)
+    if (!options?.inMemoryOnly) {
+      try {
+        saveDailyPickerSnapshot(snap);
+        const dates = getStoredDates(sport);
+        if (!dates.includes(date)) {
+          dates.push(date);
+          saveStoredDates(sport, dates);
+        }
+      } catch { /* storage quota exceeded - safely continue as in-memory holds it */ }
     }
+
     importedDates++;
     importedPlays += plays.length;
   }
 
   if (importedDates > 0) {
-    setItem(SEED_DONE_KEY, '1');
+    try { setItem(SEED_DONE_KEY, '1'); } catch { /* ignore */ }
   }
 
   return { importedDates, importedPlays, skippedDates };
@@ -1104,22 +1171,29 @@ export function loadPickerSeedSync(): { importedDates: number; importedPlays: nu
   return { importedDates: 0, importedPlays: 0, skippedDates: 0 };
 }
 
-export async function loadPickerSeedClient(): Promise<number> {
+export async function loadPickerSeedClient(options?: { force?: boolean }): Promise<number> {
   if (typeof window === 'undefined') return 0;
-  if (seedClientPromise) return seedClientPromise;
+  if (seedClientPromise && !options?.force) return seedClientPromise;
 
+  const generation=++seedGeneration;
   seedClientPromise = (async () => {
     try {
       const [fullRes, gbgRes] = await Promise.all([
         fetch('/data/gatekeep_picker_seed_full_clean.csv').catch(() => null),
         fetch('/data/gatekeep_picker_seed_game_by_game_clean.csv').catch(() => null)
       ]);
-      if (!fullRes?.ok) return 0;
-      const fullCsv = await fullRes.text();
+      const fullCsv = fullRes?.ok ? await fullRes.text() : '';
       const gbgCsv = gbgRes?.ok ? await gbgRes.text() : undefined;
-      // Always pass through idempotent seeder (fills missing dates, never overwrites user snapshots)
-      const res = seedPickerHistoryFromCsv(fullCsv, gbgCsv);
-      if (res.importedPlays > 0 || gbgCsv) {
+
+      // Merge any user CSV imported into localStorage ('gatekeep_picker_csv_import_v1')
+      let customCsv = '';
+      try {
+        customCsv = localStorage.getItem('gatekeep_picker_csv_import_v1') || '';
+      } catch { /* ignore */ }
+
+      if(generation!==seedGeneration || (!fullCsv.trim()&&!customCsv.trim()))return 0;
+      const res=seedPickerHistoryFromCsv(fullCsv,gbgCsv,{force:true,inMemoryOnly:true,extraCsv:customCsv,reload:true});
+      {
         window.dispatchEvent(new CustomEvent('gatekeep_picker_graded', { detail: { source: 'seed', ...res } }));
       }
       return res.importedPlays;
@@ -1260,7 +1334,7 @@ export function gradeNbaPickerWithBoxLines(
   const dates = getStoredDates('nba');
   for (const d of dates) {
     const snap = getDailyPickerSnapshot('nba', d);
-    if (!snap) continue;
+    if (!snap || snap.seeded) continue;
 
     const dateLines = lines.filter(l => l.date === d);
     if (dateLines.length === 0) continue;
@@ -1634,7 +1708,7 @@ export function backfillDuplicatePendingPlays(options?: {
 
     for (const d of dates) {
       const snap = getDailyPickerSnapshot(sport, d);
-      if (!snap) continue;
+      if (!snap || snap.seeded) continue;
       snapshotsByDate.set(d, snap);
       for (const p of snap.plays) {
         if (p.result === null) continue;
@@ -1708,7 +1782,7 @@ export function gradeNflPickerWithGradesPayload(
 
   for (const d of dates) {
     const snap = getDailyPickerSnapshot('nfl', d);
-    if (!snap) continue;
+    if (!snap || snap.seeded) continue;
 
     let modified = false;
     const gradeNflPlay = (play: GradedPickerPlay, countStats = true) => {
@@ -1930,7 +2004,7 @@ export async function sweepPendingPickerGrades(options?: {
     const nbaCandidateDates = getSweepTargetDates(getStoredDates('nba'), todayIso, fullHistory);
     const datesToGrade = nbaCandidateDates.filter(d => {
       const snap = getDailyPickerSnapshot('nba', d);
-      return snap && snap.plays.some(p => p.result === null);
+      return snap && !snap.seeded && snap.plays.some(p => p.result === null);
     });
 
     if (datesToGrade.length > 0) {
@@ -1964,7 +2038,7 @@ export async function sweepPendingPickerGrades(options?: {
   // Only grade against the selected official NHL game date.
   const copied = listUserPickerSnapshots('nhl');
   const pendingFor = (d:string) => [
-    ...(getDailyPickerSnapshot('nhl',d)?.plays ?? []).filter(p=>p.result===null),
+    ...(getDailyPickerSnapshot('nhl',d)?.plays ?? []).filter(p=>p.result===null && !String(p.id).startsWith('seed:')),
     ...copied.filter(s=>s.slateDate===d).flatMap(s=>s.legs.filter(l=>!l.result || l.result==='PENDING' || l.result==='UNRESOLVED')
       .map(l=>({team:l.team,opp:l.opp,matchup:l.matchup,player:l.player} as GradedPickerPlay)))
   ];
@@ -2051,7 +2125,7 @@ export async function sweepPendingPickerGrades(options?: {
   try {
     const nflDates = getSweepTargetDates(getStoredDates('nfl'), todayIso, fullHistory).filter(d => {
       const snap = getDailyPickerSnapshot('nfl', d);
-      return snap && snap.plays.some(p => p.result === null);
+      return snap && !snap.seeded && snap.plays.some(p => p.result === null);
     });
     if (nflDates.length > 0) {
       for (const d of nflDates) ensureDiag('nfl', d);
@@ -2097,7 +2171,7 @@ export async function sweepPendingPickerGrades(options?: {
     for (const d of getStoredDates(sp)) {
       if (d > todayIso) continue;
       const snap = getDailyPickerSnapshot(sp, d);
-      if (!snap) continue;
+      if (!snap || snap.seeded) continue;
       const rem = snap.plays.filter(p => p.result === null).length;
       if (rem > 0 || diagMap.has(`${sp}:${d}`)) {
         const diag = ensureDiag(sp, d);
@@ -2182,7 +2256,8 @@ export function getPickerPerformance(
   sport: string,
   scope: 'today' | '7d' | 'all',
   todayIso: string,
-  filterMarket: string = 'all'
+  filterMarket: string = 'all',
+  includeSamples: boolean | "imported" = false
 ): PickerPerformanceSummary {
   const dates = getStoredDates(sport);
   const targetDates = resolveTargetDates(dates, scope, todayIso);
@@ -2195,8 +2270,8 @@ export function getPickerPerformance(
   let defaultSafeThresh = 0.58;
 
   for (const d of targetDates) {
-    const snap = getDailyPickerSnapshot(sport, d);
-    if (!snap || snap.seeded) continue;
+    const snap = includeSamples==="imported"?inMemorySeededSnapshots.get(sport+"_"+d):getDailyPickerSnapshot(sport, d);
+    if (!snap || (snap.seeded && !includeSamples)) continue;
     if (snap.safeThreshold) defaultSafeThresh = snap.safeThreshold;
 
     const playsToScan = (snap.originalPlays && snap.originalPlays.length > 0) ? snap.originalPlays : snap.plays;
@@ -2204,11 +2279,13 @@ export function getPickerPerformance(
       const p = ensureExclusivePlay(rawP);
       if (normFilterMkt !== 'all' && normalizeMarketKey(p.market) !== normFilterMkt) continue;
 
-      if (p.isEdge) addOutcome(edge, p.result);
-      else if (p.isSafe) addOutcome(safe, p.result);
-      else addOutcome(avoid, p.result);
+      const effectiveResult = p.result; // As recorded, with discrepancies flagged separately.
 
-      if (p.isPotd) addOutcome(potd, p.result);
+      if (p.isEdge) addOutcome(edge, effectiveResult);
+      else if (p.isSafe) addOutcome(safe, effectiveResult);
+      else if (p.isAvoid) addOutcome(avoid, effectiveResult);
+
+      if (p.isPotd) addOutcome(potd, effectiveResult);
     }
   }
 
@@ -2238,6 +2315,7 @@ export interface InspectedPickerPlay extends GradedPickerPlay {
   date: string;
   conflictFlag?: boolean;
   conflictReason?: string;
+  resolvedByBoxScore?: boolean;
   unitProfit?: number | null;
   breakEvenProb?: number | null;
   edgeBreakEven?: number | null;
@@ -2257,7 +2335,7 @@ export function getPickerPlaysForInspection(
   filterResult: 'all' | 'HIT' | 'MISS' | 'PUSH' | 'VOID' | 'PENDING' = 'all',
   filterMarket: string = 'all',
   potdOnly: boolean = false,
-  targetSnapshotId?: string, includeSamples=false
+  targetSnapshotId?: string, includeSamples:boolean|"imported"=false
 ): InspectedPickerPlay[] {
   // If a specific saved snapshot ID is requested, load legs directly from that snapshot
   if (targetSnapshotId) {
@@ -2271,11 +2349,16 @@ export function getPickerPlaysForInspection(
         if (filterBucket === 'edge' && snap.bucket !== 'edge') continue;
         if (filterBucket === 'safe' && snap.bucket !== 'safe') continue;
 
-        if (filterResult === 'HIT' && leg.result !== 'HIT') continue;
-        if (filterResult === 'MISS' && leg.result !== 'MISS') continue;
-        if (filterResult === 'PUSH' && leg.result !== 'PUSH') continue;
-        if (filterResult === 'VOID' && leg.result !== 'VOID') continue;
-        if (filterResult === 'PENDING' && leg.result !== null && leg.result !== 'PENDING') continue;
+        const res = leg.result;
+        const resolvedByBoxScore = false;
+        const conflictReason = res === 'PUSH' && Number.isFinite(leg.actual) && leg.actual !== leg.line
+          ? 'Recorded PUSH differs from supplied stat. Review the original result.' : undefined;
+
+        if (filterResult === 'HIT' && res !== 'HIT') continue;
+        if (filterResult === 'MISS' && res !== 'MISS') continue;
+        if (filterResult === 'PUSH' && res !== 'PUSH') continue;
+        if (filterResult === 'VOID' && res !== 'VOID') continue;
+        if (filterResult === 'PENDING' && res !== null && res !== 'PENDING') continue;
 
         const conflict = auditGradeConflict({
           player: leg.player,
@@ -2283,7 +2366,7 @@ export function getPickerPlaysForInspection(
           side: leg.side,
           line: leg.line,
           actual: leg.actual,
-          result: leg.result
+          result: res
         });
 
         out.push({
@@ -2304,15 +2387,16 @@ export function getPickerPlaysForInspection(
           isAvoid: snap.bucket === 'avoid',
           isPotd: Boolean(leg.isPotd),
           matchup: leg.matchup,
-          result: leg.result as any,
+          result: res as any,
           actual: leg.actual,
           form: leg.form,
           unit: leg.unit,
           ev: leg.ev,
           sport: snap.sport,
           date: snap.slateDate,
-          conflictFlag: conflict.hasConflict,
-          conflictReason: conflict.reason,
+          conflictFlag: !!conflictReason || conflict.hasConflict,
+          conflictReason: conflictReason || conflict.reason,
+          resolvedByBoxScore,
           unitProfit: leg.unitProfit,
           breakEvenProb: leg.breakEvenProb,
           edgeBreakEven: leg.edgeBreakEven,
@@ -2333,7 +2417,7 @@ export function getPickerPlaysForInspection(
     const targetDates = resolveTargetDates(dates, scope, todayIso);
 
     for (const d of targetDates) {
-      const snap = getDailyPickerSnapshot(sp, d);
+      const snap = includeSamples==="imported"?inMemorySeededSnapshots.get(sp+"_"+d):getDailyPickerSnapshot(sp, d);
       if (!snap || (snap.seeded&&!includeSamples)) continue;
 
       const playsToScan = (snap.originalPlays && snap.originalPlays.length > 0) ? snap.originalPlays : snap.plays;
@@ -2346,11 +2430,16 @@ export function getPickerPlaysForInspection(
         if (filterBucket === 'safe' && !p.isSafe) continue;
         if (filterBucket === 'avoid' && !p.isAvoid) continue;
 
-        if (filterResult === 'HIT' && p.result !== 'HIT') continue;
-        if (filterResult === 'MISS' && p.result !== 'MISS') continue;
-        if (filterResult === 'PUSH' && p.result !== 'PUSH') continue;
-        if (filterResult === 'VOID' && p.result !== 'VOID') continue;
-        if (filterResult === 'PENDING' && p.result !== null) continue;
+        const res = p.result;
+        const resolvedByBoxScore = false;
+        const conflictReason = res === 'PUSH' && Number.isFinite(p.actual) && p.actual !== p.line
+          ? 'Recorded PUSH differs from supplied stat. Review the original result.' : undefined;
+
+        if (filterResult === 'HIT' && res !== 'HIT') continue;
+        if (filterResult === 'MISS' && res !== 'MISS') continue;
+        if (filterResult === 'PUSH' && res !== 'PUSH') continue;
+        if (filterResult === 'VOID' && res !== 'VOID') continue;
+        if (filterResult === 'PENDING' && res !== null) continue;
 
         const conflict = auditGradeConflict({
           player: p.player,
@@ -2358,17 +2447,19 @@ export function getPickerPlaysForInspection(
           side: p.side,
           line: p.line,
           actual: p.actual,
-          result: p.result
+          result: res
         });
         const pricing = calculateContractPricing(p.prob, p.odds);
 
         out.push({
           ...p,
+          result: res,
           sport: sp,
           date: d,
-          conflictFlag: conflict.hasConflict,
-          conflictReason: conflict.reason,
-          unitProfit: p.result === 'HIT' ? (pricing.decimalPrice ? pricing.decimalPrice - 1 : 0.909) : p.result === 'MISS' ? -1.0 : (p.result === 'PUSH' || p.result === 'VOID') ? 0.0 : null,
+          conflictFlag: !!conflictReason || conflict.hasConflict,
+          conflictReason: conflictReason || conflict.reason,
+          resolvedByBoxScore,
+          unitProfit: res === 'HIT' ? (pricing.decimalPrice ? pricing.decimalPrice - 1 : 0.909) : res === 'MISS' ? -1.0 : (res === 'PUSH' || res === 'VOID') ? 0.0 : null,
           breakEvenProb: pricing.breakEvenProb,
           edgeBreakEven: pricing.edgeBreakEven,
           sourceType: 'daily_card'
@@ -2395,7 +2486,8 @@ export function getPickerPlaysForInspection(
 export function getAllSportsPickerPerformance(
   scope: 'today' | '7d' | 'all',
   todayIso: string,
-  filterMarket: string = 'all'
+  filterMarket: string = 'all',
+  includeSamples: boolean = false
 ): PickerPerformanceSummary {
   const sports = ['nba', 'nhl', 'nfl', 'mlb'];
   const edge = emptyBucket();
@@ -2404,7 +2496,7 @@ export function getAllSportsPickerPerformance(
   const potd = emptyBucket();
 
   for (const sp of sports) {
-    const perf = getPickerPerformance(sp, scope, todayIso, filterMarket);
+    const perf = getPickerPerformance(sp, scope, todayIso, filterMarket, includeSamples);
     edge.hits += perf.edge.hits;
     edge.misses += perf.edge.misses;
     edge.voids += perf.edge.voids;
@@ -2513,7 +2605,7 @@ export function exportPickerFullDatasetCsv(sport:string,scope:'today'|'7d'|'all'
     return /[",\n\r]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;
   };
   return [header,...rows.map(p=>[p.date,p.sport.toUpperCase(),p.matchup || [p.team,p.opp].join(' vs '),p.player,p.team,p.opp,p.marketLabel||p.market,
-    p.side.toUpperCase(),p.line,p.odds,p.prob==null?'':(100*p.prob).toFixed(4)+'%',p.modelMu,p.edge,p.isEdge?'EDGE':p.isSafe?'SAFE':'AVOID',
+    p.side.toUpperCase(),p.line,p.odds,p.prob==null?'':(100*p.prob).toFixed(4)+'%',p.modelMu,p.edge,p.originalBucket ?? (p.isEdge?'EDGE':p.isSafe?'SAFE':p.isAvoid?'AVOID':'UNCLASSIFIED'),
     p.result==='HIT'?'WON':p.result==='MISS'?'LOST':p.result??'PENDING',p.actual,p.isPotd?'POTD':'',String(p.id).startsWith('seed:')?'historical_sample':p.sourceType,p.snapshotId??('daily_'+p.sport+'_'+p.date),
     p.view,p.captured,p.sourceLeg??p.id,p.gameId,p.playerId,p.sportsbook,p.quoteTime,p.overOdds??p.bothOdds?.overOdds,p.underOdds??p.bothOdds?.underOdds,
     p.inputsSource??p.inputs,p.availability,p.ev,contractKey(p),review(p),p.modelVersion,p.dataVersion].map(field).join(','))].join('\n');
@@ -2618,3 +2710,13 @@ export function exportPickerGameByGameCsv(
 
   return [headers.join(','), ...rows].join('\n');
 }
+
+/**
+ * Deprecated. Imported stat disagreements are review-only.
+ */
+export function resolveConflictsUsingBoxScore(_sport?: string): number {
+  // Kept for older callers. Never overwrite grades based on an imported stat.
+  return 0;
+}
+
+

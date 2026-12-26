@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { buildNflSlate, buildNflGrades, downloadNflverseFiles, NflverseFiles } from './src/lib/nfl_slate';
 import { nflSeasonFor } from './src/lib/nflverse';
-import { normalizeNhlTeam, nhlSeasonFor, selectTopSkaters } from './src/lib/nhl_data';
+import { normalizeNhlTeam, nhlSeasonFor, selectTopSkaters, playingSheet } from './src/lib/nhl_data';
 import { parseNbaBox, buildNbaState, boxLinesFor, nbaSeasonFor, NbaBoxRow } from './src/lib/nba_data';
 import { NbaBoxLine } from './src/types/nba';
 
@@ -174,6 +174,33 @@ async function nhlJson(url: string, ttlMs: number, bypassCache = false): Promise
   }
 }
 
+// Pregame only. Fetch by NHL game ID, never by a guessed lineup or a user-supplied URL.
+app.get('/api/nhl/playing/:id',async (req,res)=>{
+  const id=req.params.id;
+  res.set('Cache-Control','no-store');
+  if(!/^20\d{2}0[123]\d{4}$/.test(id))return res.status(400).json({error:'Bad game ID'});
+  try{
+    const base='https://api-web.nhle.com/v1/gamecenter/'+id;
+    const read=async(url:string,html=false)=>{
+      try{
+        const r=await fetch(url,{signal:AbortSignal.timeout(8000),headers:{'User-Agent':'GatekeepSportsDesk/1.0'}});
+        if(r.ok)return html?await r.text():await r.json();
+      }catch{}
+      return html?'':null;
+    };
+    const feed=await read(base+'/play-by-play');
+    if(feed?.id!==Number(id))return res.status(503).json({error:'Game feed unavailable'});
+    const season=id.slice(0,4)+String(Number(id.slice(0,4))+1);
+    const [rail,report]=feed.gameState==='PRE'?await Promise.all([
+      read(base+'/right-rail'),
+      read('https://www.nhl.com/scores/htmlreports/'+season+'/RO'+id.slice(4)+'.HTM',true)
+    ]):[null,''];
+    const sheet=playingSheet(feed,rail,report);
+    if(!sheet)return res.status(503).json({error:'Incomplete game feed'});
+    return res.json(sheet);
+  }catch{return res.status(503).json({error:'Roster unavailable'});}
+});
+
 app.get('/api/nhl/schedule', async (req, res) => {
   try {
     const date = (req.query.date as string) || isoDate();
@@ -201,7 +228,7 @@ app.get('/api/nhl/schedule', async (req, res) => {
   }
 });
 
-// Roster + current + prior season club stats + real game logs for the top-TOI skaters.
+// Roster + current + prior season club stats + real game logs for the the full skater roster.
 app.get('/api/nhl/team/:team', async (req, res) => {
   try {
     const team = normalizeNhlTeam(req.params.team);
@@ -213,7 +240,7 @@ app.get('/api/nhl/team/:team', async (req, res) => {
       nhlJson(`https://api-web.nhle.com/v1/club-stats/${team}/${prev}/2`, 24 * 60 * 60 * 1000)
     ]);
     if (!roster) throw new Error(`roster unavailable for ${team}`);
-    const ids = selectTopSkaters({ roster, stats, prior }, 16);
+    const ids = selectTopSkaters({ roster, stats, prior }, Infinity);
     const logs: Record<string, any> = {};
     await pool(ids, 6, async id => {
       const g = await nhlJson(`https://api-web.nhle.com/v1/player/${id}/game-log/${season}/2`, 20 * 60 * 1000);
